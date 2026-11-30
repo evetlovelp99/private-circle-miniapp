@@ -99,7 +99,7 @@
   <view class="card empty" wx:else>
     <view class="empty-mark">☀</view>
     <view class="empty-title">{{loading ? '正在看看圈子里的日常' : '日常，慢慢积攒'}}</view>
-    <view class="empty-description">{{loading ? '稍等片刻，动态马上就来。' : '暂无新动态，去「发布」留下一点今天吧。'}}</view>
+    <view class="empty-description">{{loading ? '稍等片刻，动态马上就来。' : currentUser.isOwner === true ? '暂无新动态，去「发布」留下一点今天吧。' : '暂无新动态，等圈主分享一点日常吧。'}}</view>
   </view>
   <view class="feed-end" wx:if="{{posts.length && !hasMore}}">已经看到这里的全部日常</view>
 </view>

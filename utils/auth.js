@@ -18,7 +18,33 @@ function toPostPage(postId) {
   });
 }
 
+function syncTabBar() {
+  const pages = getCurrentPages();
+  const page = pages[pages.length - 1];
+  const tabBar = page && page.getTabBar && page.getTabBar();
+  if (tabBar && tabBar.syncSelection) tabBar.syncSelection();
+}
+
+function ensureOwner(page, message, back = false) {
+  // This cached role must originate in auth's cloud response. Missing roles fail closed.
+  if (getApp().globalData.user?.isOwner === true) {
+    page._ownerDenied = false;
+    return true;
+  }
+  // onLoad and onShow can run consecutively; avoid duplicate toasts/navigation.
+  if (!page._ownerDenied) {
+    page._ownerDenied = true;
+    wx.showToast({ title: message, icon: "none" });
+    const goFeed = () => wx.switchTab({ url: "/pages/feed/index" });
+    if (back && getCurrentPages().length > 1) wx.navigateBack({ fail: goFeed });
+    else goFeed();
+  }
+  return false;
+}
+
 module.exports = {
   ensureAuthed,
-  toPostPage
+  toPostPage,
+  syncTabBar,
+  ensureOwner
 };

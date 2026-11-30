@@ -106,7 +106,7 @@ async function handle(event) {
   const action = event.action;
 
   if (action === "createPost") {
-    if (!(await isMember(OPENID))) return { ok: false, msg: "仅圈子成员可发布" };
+    if (!isOwner(OPENID)) return { ok: false, msg: "仅圈主可以发布动态" };
     const invalid = validatePost(event);
     if (invalid) return { ok: false, msg: invalid };
     const post = {

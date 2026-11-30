@@ -1,4 +1,4 @@
-const { ensureAuthed } = require("../../utils/auth");
+const { ensureAuthed, ensureOwner } = require("../../utils/auth");
 
 Page({
   data: {
@@ -30,6 +30,7 @@ Page({
   },
 
   onHide() {
+    this._ownerDenied = false;
     this.dismissNicknameSheet();
   },
 
@@ -156,6 +157,7 @@ Page({
   },
 
   goAdmin() {
+    if (!ensureOwner(this, "仅圈主可以管理圈子", true)) return;
     wx.navigateTo({ url: "/pages/admin/index" });
   }
 });

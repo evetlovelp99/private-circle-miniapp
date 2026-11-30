@@ -1,4 +1,4 @@
-const { ensureAuthed, toPostPage } = require("../../utils/auth");
+const { ensureAuthed, toPostPage, syncTabBar } = require("../../utils/auth");
 const { formatTime } = require("../../utils/time");
 
 Page({
@@ -39,6 +39,13 @@ Page({
         openid: result?.openid || "",
         isAdmin: !!result?.isAdmin
       };
+      if (result?.ok) {
+        const app = getApp();
+        app.globalData.user = result.user || null;
+        app.globalData.openid = result.openid || "";
+        this.setData({ currentUser: app.globalData.user });
+        syncTabBar();
+      }
       this.setData(session);
       return session;
     } catch (error) {

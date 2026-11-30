@@ -1,4 +1,4 @@
-const { ensureAuthed } = require("../../utils/auth");
+const { ensureAuthed, ensureOwner } = require("../../utils/auth");
 
 Page({
   data: {
@@ -6,7 +6,16 @@ Page({
     loading: true
   },
 
+  onLoad() {
+    ensureOwner(this, "仅圈主可以管理圈子", true);
+  },
+
+  onHide() {
+    this._ownerDenied = false;
+  },
+
   async onShow() {
+    if (!ensureOwner(this, "仅圈主可以管理圈子", true)) return;
     try {
       await ensureAuthed();
       await this.loadMembers();
@@ -16,6 +25,7 @@ Page({
   },
 
   async loadMembers() {
+    if (!ensureOwner(this, "仅圈主可以管理圈子", true)) return;
     this.setData({ loading: true });
     try {
       const { result } = await wx.cloud.callFunction({

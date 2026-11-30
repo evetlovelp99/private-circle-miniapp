@@ -1,3 +1,5 @@
+const { syncTabBar } = require("./utils/auth");
+
 App({
   globalData: {
     user: null,
@@ -27,6 +29,7 @@ App({
       if (result && result.ok) {
         this.globalData.user = result.user || null;
         this.globalData.openid = result.openid || "";
+        syncTabBar();
       }
     } catch (error) {
       console.error("init session failed", error);

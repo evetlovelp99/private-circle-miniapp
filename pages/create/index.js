@@ -1,4 +1,4 @@
-const { ensureAuthed } = require("../../utils/auth");
+const { ensureAuthed, ensureOwner } = require("../../utils/auth");
 
 Page({
   data: {
@@ -16,6 +16,7 @@ Page({
   },
 
   async onShow() {
+    if (!ensureOwner(this, "仅圈主可以发布动态")) return;
     try {
       const user = await ensureAuthed();
       this.setData({ currentUser: user });
@@ -24,7 +25,12 @@ Page({
     }
   },
 
+  onHide() {
+    this._ownerDenied = false;
+  },
+
   onLoad() {
+    if (!ensureOwner(this, "仅圈主可以发布动态")) return;
     const rm = wx.getRecorderManager();
     this._rm = rm;
     rm.onStop((res) => {
@@ -280,6 +286,7 @@ Page({
   },
 
   async submitPost() {
+    if (!ensureOwner(this, "仅圈主可以发布动态")) return;
     const hasText = !!this.data.text.trim();
     const hasGallery = this.data.images.length > 0;
     const hasVoice = !!this.data.audioTempPath;

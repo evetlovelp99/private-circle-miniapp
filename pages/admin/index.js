@@ -1,4 +1,4 @@
-const { ensureAuthed } = require("../../utils/auth");
+const { ensureAuthed, ensureOwner } = require("../../utils/auth");
 
 Page({
   data: {
@@ -6,11 +6,20 @@ Page({
     viewerOpenid: ""
   },
 
+  onLoad() {
+    ensureOwner(this, "仅圈主可以管理圈子", true);
+  },
+
+  onHide() {
+    this._ownerDenied = false;
+  },
+
   goMembers() {
     wx.navigateTo({ url: "/pages/members/index" });
   },
 
   async onShow() {
+    if (!ensureOwner(this, "仅圈主可以管理圈子", true)) return;
     try {
       await ensureAuthed();
     } catch (error) {

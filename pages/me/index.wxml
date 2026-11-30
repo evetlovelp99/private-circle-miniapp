@@ -9,7 +9,7 @@
     <view class="profile-label">OpenID</view>
     <view class="profile-id">{{displayOpenid}}</view>
   </view>
-  <view class="card management-card">
+  <view class="card management-card" wx:if="{{user.isOwner === true}}">
     <view class="management-title">打理我的圈子</view>
     <view class="page-note">邀请码与成员管理</view>
     <button class="btn-primary" bindtap="goAdmin">进入管理页 →</button>

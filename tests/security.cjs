@@ -100,8 +100,8 @@ async function nicknameTests() {
  // Exercise the real auth cache helper: it uses globalData, not wx storage.
  const app={globalData:{user:{openid:'member',nickname:'旧昵称'},openid:'123456789012345678901234'}};
  let response={ok:false,msg:'昵称须为1至12个字符'}, calls=0, release, networkFailure=false;
- const toasts=[], requests=[];
- const wx={cloud:{callFunction:async args=>{calls++;requests.push(args);if(networkFailure)throw Error('网络异常');return release?await new Promise(resolve=>{release=()=>resolve({result:response});}):{result:response};}},showToast:x=>toasts.push(x.title)};
+ const toasts=[], requests=[], navigation=[];
+ const wx={cloud:{callFunction:async args=>{calls++;requests.push(args);if(networkFailure)throw Error('网络异常');return release?await new Promise(resolve=>{release=()=>resolve({result:response});}):{result:response};}},showToast:x=>toasts.push(x.title),switchTab:x=>navigation.push(x.url)};
  const helper={module:{exports:{}},getApp:()=>app,wx,Promise,Error};
  vm.runInNewContext(fs.readFileSync(`${root}/utils/auth.js`,'utf8'),helper);
  function client(name) {
@@ -122,7 +122,7 @@ async function nicknameTests() {
  assert.equal(app.globalData.user.nickname,'新昵称');assert.equal(me.data.user.nickname,'新昵称');assert.equal(me.data.nicknameSheetOpen,false);assert.equal(toasts.at(-1),'已改名');
  const home=client('feed');home.refreshSessionFlags=async()=>({openid:'member'});home.loadPosts=async()=>{};home.loadStats=async()=>{};
  home.data.currentUser={nickname:'stale'};await home.onShow();assert.equal(home.data.currentUser.nickname,'新昵称');
- const publish=client('create');await publish.onShow();assert.equal(publish.data.currentUser.nickname,'新昵称');
+ const publish=client('create');await publish.onShow();assert.equal(publish.data.currentUser,null);assert.equal(navigation.at(-1),'/pages/feed/index');assert.equal(toasts.at(-1),'仅圈主可以发布动态');
  me.openNicknameSheet();me.onNicknameInput({detail:{value:'取消草稿'}});me.closeNicknameSheet();assert.equal(me.data.nicknameSheetOpen,false);assert.equal(me.data.user.nickname,'新昵称');
  console.log('PASS: nickname membership/ownership, Unicode boundaries/trim, legacy duplicates, historical names, blur/form values, cloud/network errors, duplicate submit, cache and feed/publish refresh');
 }
@@ -270,6 +270,149 @@ async function statsTests() {
  console.log('PASS: stats membership/deduplication, 100+ batching, feed visibility/cutoff, local midnight/DST, validation/grace boundaries, start-inclusive/end-exclusive, loading/failure/races and refresh lifecycle');
 }
 
+async function ownerRoleTests() {
+ reset();
+ await auth({action:'bootstrapOwner',isOwner:false,openid:'member'});
+ assert.ok(rows.users.every(u=>!Object.hasOwn(u,'isOwner')));
+ assert.equal((await auth({action:'getSession',isOwner:false})).user.isOwner,true);
+ assert.equal((await auth({action:'getSession'})).isAdmin,true);
+ // A stored role must never control a response, even on legacy/canonical/race paths.
+ rows.users[0].isOwner=false;
+ assert.equal((await auth({action:'bootstrapOwner'})).user.isOwner,true);
+ assert.equal((await auth({action:'updateNickname',nickname:'圈主'})).user.isOwner,true);
+ const invite=await admin({action:'createInviteCode'});
+ actor='member';
+ rows.users.push({_id:'legacy',openid:'member',nickname:'旧资料',isOwner:true});
+ const joined=await auth({action:'verifyInvite',code:invite.code,isOwner:true,openid:'owner'});
+ assert.equal(joined.user.isOwner,false);
+ assert.equal(Object.hasOwn(rows.users.find(u=>u._id==='member'),'isOwner'),false);
+ assert.equal((await auth({action:'getSession',isOwner:true,openid:'owner'})).user.isOwner,false);
+ assert.equal((await auth({action:'getSession'})).isAdmin,false);
+ assert.equal((await auth({action:'updateNickname',nickname:'成员',isOwner:true})).user.isOwner,false);
+ const before=JSON.stringify(rows);
+ const rejected=await post({action:'createPost',text:'forged',images:[],openid:'owner',authorId:'owner',isOwner:true,isAdmin:true,user:{isOwner:true}});
+ assert.equal(rejected.ok,false);assert.equal(rejected.msg,'仅圈主可以发布动态');assert.equal(JSON.stringify(rows),before);
+ // Existing users and new-user races both return the computed role without persisting it.
+ actor='owner';const allowed=await post({action:'createPost',text:'allowed',images:[],openid:'member',isOwner:false});
+ assert.equal(allowed.ok,true);assert.equal(rows.posts.find(p=>p._id===allowed.id).authorId,'owner');
+ for(const ownerValue of [undefined,'']) {
+  if(ownerValue===undefined)delete env.OWNER_OPENID;else env.OWNER_OPENID=ownerValue;
+  for(const caller of ['owner','member']) {
+   actor=caller;
+   const session=await auth({action:'getSession',isOwner:true});
+   assert.equal(session.user.isOwner,false);assert.equal(session.isAdmin,false);
+   const snapshot=JSON.stringify(rows);
+   const denied=await post({action:'createPost',text:'no owner',images:[],isOwner:true,openid:'owner'});
+   assert.equal(denied.ok,false);assert.equal(denied.msg,'仅圈主可以发布动态');assert.equal(JSON.stringify(rows),snapshot);
+  }
+ }
+ reset();
+ const concurrent=await Promise.all([auth({action:'bootstrapOwner'}),auth({action:'bootstrapOwner'})]);
+ assert.ok(concurrent.every(r=>r.user.isOwner===true));assert.equal(rows.users.length,1);assert.equal(Object.hasOwn(rows.users[0],'isOwner'),false);
+ actor='member';for(const action of ['createInviteCode','listMembers','silentCutoff'])assert.equal((await admin({action,isOwner:true,openid:'owner'})).ok,false);
+ console.log('PASS: owner-only publish/no writes, cloud-context identity/forged roles, owner/member/unconfigured roles, legacy/race paths, rename role and response-only storage');
+}
+
+async function ownerUiTests() {
+ function fixture(user, depth=1) {
+  const app={globalData:{user,openid:user?.openid||''}},toasts=[],navigation=[],requests=[];
+  const stack=Array.from({length:depth},()=>({route:'pages/me/index'}));
+  const wx={showToast:x=>toasts.push(x.title),switchTab:x=>navigation.push(x.url),navigateBack:x=>navigation.push('back'),navigateTo:x=>navigation.push(x.url),
+   getRecorderManager(){throw Error('non-owner initialized recorder');},
+   cloud:{callFunction:async args=>{requests.push(args);return {result:{ok:true,members:[]}};}}};
+  const context={getApp:()=>app,getCurrentPages:()=>stack,wx,console,Promise,Error,setTimeout,clearTimeout};
+  const helper={...context,module:{exports:{}}};vm.runInNewContext(fs.readFileSync(`${root}/utils/auth.js`,'utf8'),helper);
+  function page(name) {
+   let p;vm.runInNewContext(fs.readFileSync(`${root}/pages/${name}/index.js`,'utf8'),{...context,require:()=>helper.module.exports,Page:x=>p=x});
+   p.setData=patch=>Object.assign(p.data,patch);return p;
+  }
+  let definition;vm.runInNewContext(fs.readFileSync(`${root}/custom-tab-bar/index.js`,'utf8'),{...context,Component:x=>definition=x});
+  const tab={data:{...definition.data},...definition.methods,setData(p){Object.assign(this.data,p);}};
+  stack[stack.length-1].getTabBar=()=>tab;
+  return {app,wx,toasts,navigation,requests,stack,page,tab,definition,helper};
+ }
+ // Missing and non-boolean roles fail closed, including a not-yet-returned session.
+ for(const user of [null,{openid:'member'},{openid:'member',isOwner:false},{openid:'member',isOwner:'true'},{openid:'member',isOwner:1}]) {
+  const f=fixture(user);f.definition.lifetimes.attached.call(f.tab);assert.equal(f.tab.data.isOwner,false);
+  f.tab.switchTab({currentTarget:{dataset:{url:'/pages/create/index'}}});assert.equal(f.navigation.length,0);
+  const create=f.page('create');create.onLoad();await create.onShow();
+  create.uploadImages=()=>{throw Error('non-owner uploaded media');};create.uploadVideoBundle=create.uploadImages;create.uploadAudio=create.uploadImages;create.uploadLivePair=create.uploadImages;
+  create.data.text='draft';create.data.images=['local.jpg'];await create.submitPost();
+  assert.equal(f.requests.length,0);assert.equal(f.navigation.at(-1),'/pages/feed/index');assert.equal(f.toasts.at(-1),'仅圈主可以发布动态');
+  assert.equal(f.toasts.filter(t=>t==='仅圈主可以发布动态').length,2); // One tab attempt and one guarded page entry.
+  create.onHide();const beforeReentry=f.navigation.length;await create.onShow();assert.equal(f.navigation.length,beforeReentry+1);assert.equal(f.navigation.at(-1),'/pages/feed/index');
+  const me=f.page('me');me.goAdmin();assert.equal(f.navigation.at(-1),'/pages/feed/index');
+  for(const name of ['admin','members']) {
+   const p=f.page(name);p.onLoad();await p.onShow();if(name==='members')await p.loadMembers();
+   assert.equal(f.requests.length,0);assert.equal(f.toasts.at(-1),'仅圈主可以管理圈子');assert.equal(f.navigation.at(-1),'/pages/feed/index');
+   p.onHide();const before=f.navigation.length;await p.onShow();assert.equal(f.navigation.length,before+1);assert.equal(f.requests.length,0);
+  }
+ }
+ for(const name of ['admin','members']) {
+  const f=fixture({openid:'member',isOwner:false},2),p=f.page(name);p.onLoad();await p.onShow();
+  assert.equal(f.navigation[0],'back');assert.equal(f.navigation.length,1);assert.equal(f.requests.length,0);
+  const failed=fixture({openid:'member',isOwner:false},2);failed.wx.navigateBack=options=>options.fail();failed.page(name).onLoad();assert.equal(failed.navigation[0],'/pages/feed/index');
+ }
+ const f=fixture({openid:'owner',nickname:'圈主',isOwner:true});
+ f.wx.getRecorderManager=()=>({onStop(){},onError(){}});
+ const create=f.page('create');create.onLoad();await create.onShow();assert.equal(create.data.currentUser.isOwner,true);assert.ok(create._rm);
+ let uploads=0;create.data.text='owner draft';create.uploadImages=async()=>{uploads++;return [];};create.uploadVideoBundle=async()=>({});create.uploadAudio=async()=>'';
+ f.wx.showLoading=()=>{};f.wx.hideLoading=()=>{};f.wx.cloud.callFunction=async args=>{f.requests.push(args);return {result:{ok:true,members:[]}};};
+ await create.submitPost();assert.equal(uploads,1);assert.equal(f.requests.at(-1).data.action,'createPost');
+ // Recheck onShow and submit, even when the page was originally opened by an owner.
+ f.app.globalData.user={openid:'member',isOwner:false};await create.onShow();await create.submitPost();assert.equal(uploads,1);
+ f.app.globalData.user={openid:'owner',isOwner:true};
+ const me=f.page('me');me.getTabBar=()=>f.tab;await me.onShow();me.goAdmin();assert.equal(f.navigation.at(-1),'/pages/admin/index');
+ for(const name of ['admin','members']) {
+  const p=f.page(name),before=f.requests.length;p.onLoad();await p.onShow();
+  assert.equal(f.requests.length-before,name==='members'?1:0);
+  f.app.globalData.user={openid:'member',isOwner:false};await p.onShow();assert.equal(f.requests.length-before,name==='members'?1:0);
+  f.app.globalData.user={openid:'owner',isOwner:true};
+ }
+ // Role sync must preserve hidden through both layouts, including a role change while hidden.
+ for(const role of [true,false,undefined]) {
+  f.app.globalData.user={openid:role===true?'owner':'member',nickname:'名字',isOwner:role};
+  await me.onShow();assert.equal(f.tab.data.isOwner,role===true);assert.equal(f.tab.data.hidden,false);
+  me.openNicknameSheet();assert.equal(f.tab.data.hidden,true);f.tab.syncSelection();assert.equal(f.tab.data.hidden,true);
+  f.definition.pageLifetimes.show.call(f.tab);assert.equal(f.tab.data.hidden,true);
+  me.closeNicknameSheet();assert.equal(f.tab.data.hidden,false);
+  me.openNicknameSheet();me.onHide();assert.equal(f.tab.data.hidden,false);
+ }
+ me.openNicknameSheet();f.app.globalData.user={openid:'owner',isOwner:true};f.helper.module.exports.syncTabBar();assert.equal(f.tab.data.isOwner,true);assert.equal(f.tab.data.hidden,true);me.onHide();
+ // Successful nickname saves replace the cache with the cloud-computed role for both accounts.
+ for(const role of [true,false]) {
+  reset();actor=role?'owner':'member';
+  rows.users.push({_id:actor,openid:actor,nickname:'旧昵称'});
+  if(!role)rows.relations.push({_id:'relation',ownerUserId:'owner',viewerUserId:'member'});
+  f.app.globalData.user=(await auth({action:'getSession'})).user;
+  f.wx.cloud.callFunction=async args=>({result:await auth(args.data)});
+  await me.onShow();me.openNicknameSheet();await me.saveNickname({detail:{value:{nickname:'新昵称'}}});
+  assert.equal(f.app.globalData.user.isOwner,role);assert.equal(me.data.user.isOwner,role);assert.equal(f.tab.data.isOwner,role);assert.equal(f.tab.data.hidden,false);
+  assert.ok(rows.users.every(u=>!Object.hasOwn(u,'isOwner')));
+ }
+ // The real app session updates the role only after receiving the cloud user.
+ let appDefinition,resolveSession;
+ f.wx.cloud.init=()=>{};f.wx.cloud.callFunction=()=>new Promise(resolve=>{resolveSession=resolve;});
+ vm.runInNewContext(fs.readFileSync(`${root}/app.js`,'utf8'),{App:x=>appDefinition=x,require:()=>f.helper.module.exports,wx:f.wx,console});
+ f.app.globalData=appDefinition.globalData;
+ const pending=appDefinition.onLaunch.call(f.app);f.tab.syncSelection();assert.equal(f.tab.data.isOwner,false);
+ resolveSession({result:{ok:true,openid:'owner',user:{openid:'owner',isOwner:true}}});await pending;assert.equal(f.app.globalData.user.isOwner,true);assert.equal(f.tab.data.isOwner,true);
+ // Feed session refresh must also replace the cached user and sync the tab without touching hidden.
+ f.tab.setData({hidden:true});f.wx.cloud.callFunction=async()=>({result:{ok:true,openid:'member',user:{openid:'member',isOwner:false}}});
+ const feed=f.page('feed');await feed.refreshSessionFlags();assert.equal(f.app.globalData.user.isOwner,false);assert.equal(feed.data.currentUser.isOwner,false);assert.equal(f.tab.data.isOwner,false);assert.equal(f.tab.data.hidden,true);
+ f.wx.cloud.callFunction=async()=>({result:{ok:true,openid:'owner',user:{openid:'owner'}}});await feed.refreshSessionFlags();assert.equal(f.tab.data.isOwner,false);
+ // All invite-page cache entry paths keep the cloud role exactly as returned.
+ for(const action of ['onShow','submitCode','bootstrapOwner']) {
+  const joined=f.page('invite');joined.data.code='CODE';
+  f.wx.cloud.callFunction=async()=>({result:{ok:true,openid:'member',user:{openid:'member',isOwner:false}}});await joined[action]();assert.equal(f.app.globalData.user.isOwner,false);
+ }
+ const tabMarkup=fs.readFileSync(`${root}/custom-tab-bar/index.wxml`,'utf8');assert.ok(tabMarkup.includes('wx:if="{{isOwner === true}}"'));
+ assert.ok(fs.readFileSync(`${root}/custom-tab-bar/index.wxss`,'utf8').includes('justify-content: space-around'));
+ assert.ok(fs.readFileSync(`${root}/pages/me/index.wxml`,'utf8').includes('wx:if="{{user.isOwner === true}}"'));
+ assert.ok(fs.readFileSync(`${root}/pages/feed/index.wxml`,'utf8').includes('暂无新动态，等圈主分享一点日常吧。'));
+ console.log('PASS: fail-closed UI/session/cache, page load/show/submit guards before uploads, navigation fallback, owner flows, member data-load blocking and both tabBar sheet layouts');
+}
+
 async function run(){
  reset();delete env.OWNER_OPENID;assert.equal((await admin({action:'createInviteCode'})).ok,false);assert.equal((await auth({action:'bootstrapOwner'})).ok,false);
  env.OWNER_OPENID='owner';actor='stranger';assert.equal((await auth({action:'bootstrapOwner'})).ok,false);assert.equal((await post({action:'createPost',text:'x',images:[]})).ok,false);
@@ -313,6 +456,8 @@ async function run(){
  await nicknameTests();
  await nicknameSheetTests();
  await statsTests();
+ await ownerRoleTests();
+ await ownerUiTests();
  console.log('PASS: owner fail-closed, input validation, atomic invite redemption, idempotent user creation, deterministic concurrent likes, cutoff query, tied timestamp pagination (45 posts), enrichment/detail (125 records), media permission/batching, cascading deletion');
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});

@@ -4,10 +4,14 @@ cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
 const db = cloud.database();
 const _ = db.command;
 
+function withOwnerRole(user, openid) {
+  return { ...user, isOwner: !!process.env.OWNER_OPENID && openid === process.env.OWNER_OPENID };
+}
+
 async function ensureUser(openid) {
   const users = db.collection("users");
   const found = await users.where({ _id: openid }).limit(1).get();
-  if (found.data.length) return found.data[0];
+  if (found.data.length) return withOwnerRole(found.data[0], openid);
   const legacy = await users.where({ openid }).limit(1).get();
   const user = {
     openid,
@@ -16,12 +20,14 @@ async function ensureUser(openid) {
     createdAt: new Date().toISOString()
   };
   const canonical = { ...(legacy.data[0] || user), _id: openid, openid };
+  // Roles are computed for responses only, including when copying a legacy profile.
+  delete canonical.isOwner;
   try {
     await users.add({ data: canonical });
-    return canonical;
+    return withOwnerRole(canonical, openid);
   } catch (error) {
     const raced = await users.where({ _id: openid }).limit(1).get();
-    if (raced.data.length) return raced.data[0];
+    if (raced.data.length) return withOwnerRole(raced.data[0], openid);
     throw error;
   }
 }
@@ -95,7 +101,7 @@ async function handle(event) {
     return {
       ok: true,
       openid: OPENID,
-      user: users.data[0] || null,
+      user: users.data.length ? withOwnerRole(users.data[0], OPENID) : null,
       canBootstrap: isAdmin && !users.data.length,
       isAdmin
     };
@@ -181,7 +187,7 @@ async function handle(event) {
     // Update only this caller, including legacy duplicate profile records.
     const updated = await users.where({ openid: OPENID }).update({ data: { nickname } });
     if (!updated.stats.updated) return { ok: false, msg: "改名失败，请重试" };
-    return { ok: true, openid: OPENID, user: { ...profileRes.data[0], nickname } };
+    return { ok: true, openid: OPENID, user: withOwnerRole({ ...profileRes.data[0], nickname }, OPENID) };
   }
 
   return { ok: false, msg: "unknown action" };
