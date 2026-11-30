@@ -33,8 +33,8 @@
         <button class="more-button" wx:if="{{item._canDelete}}" data-id="{{item._id}}" bindtap="onPostMenu" aria-label="动态操作">···</button>
       </view>
       <view wx:if="{{item.text}}" class="text">{{item.text}}</view>
-      <view class="audio-wrap" wx:if="{{item.audioUrl}}">
-        <audio class="audio" controls="{{true}}" src="{{item.audioUrl}}" />
+      <view class="audio-wrap" wx:if="{{item.audio}}">
+        <voice-bar src="{{item.audioUrl}}" duration="{{item.audioDuration}}" />
       </view>
 
       <view wx:if="{{item.hasLive && item.liveMotionUrl}}" class="video-wrap">

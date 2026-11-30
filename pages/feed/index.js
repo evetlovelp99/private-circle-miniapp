@@ -1,5 +1,6 @@
 const { ensureAuthed, toPostPage, syncTabBar } = require("../../utils/auth");
 const { formatTime } = require("../../utils/time");
+const playback = require("../../utils/voice-playback");
 
 Page({
   data: {
@@ -16,6 +17,14 @@ Page({
   previewImage(e) {
     const { urls, current } = e.currentTarget.dataset;
     wx.previewImage({ current, urls });
+  },
+
+  onHide() {
+    playback.stop();
+  },
+
+  onUnload() {
+    playback.stop();
   },
 
   async onShow() {

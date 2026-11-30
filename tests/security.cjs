@@ -320,10 +320,10 @@ async function ownerUiTests() {
   const wx={showToast:x=>toasts.push(x.title),switchTab:x=>navigation.push(x.url),navigateBack:x=>navigation.push('back'),navigateTo:x=>navigation.push(x.url),
    getRecorderManager(){throw Error('non-owner initialized recorder');},
    cloud:{callFunction:async args=>{requests.push(args);return {result:{ok:true,members:[]}};}}};
-  const context={getApp:()=>app,getCurrentPages:()=>stack,wx,console,Promise,Error,setTimeout,clearTimeout};
+  const context={getApp:()=>app,getCurrentPages:()=>stack,wx,console,Promise,Error,setTimeout,clearTimeout,setInterval,clearInterval};
   const helper={...context,module:{exports:{}}};vm.runInNewContext(fs.readFileSync(`${root}/utils/auth.js`,'utf8'),helper);
   function page(name) {
-   let p;vm.runInNewContext(fs.readFileSync(`${root}/pages/${name}/index.js`,'utf8'),{...context,require:()=>helper.module.exports,Page:x=>p=x});
+   let p;vm.runInNewContext(fs.readFileSync(`${root}/pages/${name}/index.js`,'utf8'),{...context,require:id=>id.endsWith('voice-playback')?{stop(){}}:helper.module.exports,Page:x=>p=x});
    p.setData=patch=>Object.assign(p.data,patch);return p;
   }
   let definition;vm.runInNewContext(fs.readFileSync(`${root}/custom-tab-bar/index.js`,'utf8'),{...context,Component:x=>definition=x});
@@ -354,7 +354,7 @@ async function ownerUiTests() {
   const failed=fixture({openid:'member',isOwner:false},2);failed.wx.navigateBack=options=>options.fail();failed.page(name).onLoad();assert.equal(failed.navigation[0],'/pages/feed/index');
  }
  const f=fixture({openid:'owner',nickname:'圈主',isOwner:true});
- f.wx.getRecorderManager=()=>({onStop(){},onError(){}});
+ f.wx.getRecorderManager=()=>({onStart(){},onStop(){},onError(){},onInterruptionBegin(){}});
  const create=f.page('create');create.onLoad();await create.onShow();assert.equal(create.data.currentUser.isOwner,true);assert.ok(create._rm);
  let uploads=0;create.data.text='owner draft';create.uploadImages=async()=>{uploads++;return [];};create.uploadVideoBundle=async()=>({});create.uploadAudio=async()=>'';
  f.wx.showLoading=()=>{};f.wx.hideLoading=()=>{};f.wx.cloud.callFunction=async args=>{f.requests.push(args);return {result:{ok:true,members:[]}};};
@@ -413,6 +413,185 @@ async function ownerUiTests() {
  console.log('PASS: fail-closed UI/session/cache, page load/show/submit guards before uploads, navigation fallback, owner flows, member data-load blocking and both tabBar sheet layouts');
 }
 
+async function audioDurationTests() {
+ reset();
+ rows.users.push({_id:'owner',openid:'owner',nickname:'圈主'},{_id:'member',openid:'member',nickname:'圈友'});
+ rows.relations.push({_id:'r',ownerUserId:'owner',viewerUserId:'member'});
+ const created=[];
+ for(const duration of [1,12,60]) {
+  const result=await post({action:'createPost',text:'voice',images:[],audioFileId:'cloud://env/voice.aac',audioDuration:duration,openid:'member',authorId:'member'});
+  assert.equal(result.ok,true);const saved=rows.posts.find(p=>p._id===result.id);
+  assert.equal(saved.audioDuration,duration);assert.equal(saved.audio,'cloud://env/voice.aac');assert.equal(saved.authorId,'owner');
+  assert.deepEqual(Object.keys(saved).sort(),['_id','authorId','text','images','audio','audioDuration','video','videoThumb','liveMotion','createdAt'].sort());
+  created.push({id:result.id,duration});
+ }
+ rows.posts.push({_id:'legacy-voice',authorId:'owner',text:'legacy',images:[],audio:'cloud://env/legacy.aac',createdAt:'2026-01-01T00:00:00.000Z'});
+ const beforeReads=JSON.stringify(rows);actor='member';
+ const listed=await post({action:'listPosts'});assert.equal(listed.ok,true);
+ for(const item of created) {
+  assert.equal(listed.data.find(p=>p._id===item.id).audioDuration,item.duration);
+  const detail=await post({action:'getPostDetail',postId:item.id});assert.equal(detail.post.audioDuration,item.duration);
+ }
+ assert.ok(!Object.hasOwn(listed.data.find(p=>p._id==='legacy-voice'),'audioDuration'));
+ const oldDetail=await post({action:'getPostDetail',postId:'legacy-voice'});assert.ok(!Object.hasOwn(oldDetail.post,'audioDuration'));assert.equal(JSON.stringify(rows),beforeReads);
+ actor='owner';
+ const invalidDurations=[{},... [undefined,null,NaN,Infinity,-Infinity,0,-1,61,1.5,'12','',true,{},[]].map(audioDuration=>({audioDuration}))];
+ for(const durationPayload of invalidDurations) {
+  const before=JSON.stringify(rows);
+  const rejected=await post({action:'createPost',text:'voice',images:[],audioFileId:'cloud://env/voice.aac',...durationPayload});
+  assert.equal(rejected.ok,false);assert.equal(typeof rejected.msg,'string');assert.ok(rejected.msg);assert.equal(JSON.stringify(rows),before);
+ }
+ for(const audioPayload of [{},{audioFileId:''}]) {
+  for(const audioDuration of [undefined,12,0,61,1.5,'12',NaN,Infinity]) {
+   const result=await post({action:'createPost',text:'no voice',images:[],...audioPayload,audioDuration});assert.equal(result.ok,true);
+   const saved=rows.posts.find(p=>p._id===result.id);assert.equal(saved.audio,'');assert.ok(!Object.hasOwn(saved,'audioDuration'));
+  }
+ }
+ // Duration and other input getters must not be touched before the existing owner rejection.
+ for(const owner of ['owner',undefined,'']) {
+  env.OWNER_OPENID=owner;actor='member';let reads=0;
+  const payload={action:'createPost',openid:'owner',isOwner:true};
+  for(const key of ['text','images','audioFileId','audioDuration'])Object.defineProperty(payload,key,{get(){reads++;throw Error('input read before owner check');}});
+  const before=JSON.stringify(rows),queries=queryCalls.length;
+  const rejected=await post(payload);assert.equal(rejected.ok,false);assert.equal(rejected.msg,'仅圈主可以发布动态');assert.equal(reads,0);assert.equal(queryCalls.length,queries);assert.equal(JSON.stringify(rows),before);
+ }
+ reset();
+ console.log('PASS: audioDuration integer/range validation before writes, conditional storage, cloud-context author, owner check before input access, unchanged list/detail passthrough and no legacy migration');
+}
+
+async function voiceDraftTests() {
+ function fixture() {
+  let page, now=100000, bytes=16, unreadable=false, uploadResult='cloud://env/voice.aac', uploadError;
+  const events={},toasts=[],errors=[],requests=[],timers=new Map();let timerId=0,starts=0,stops=0,playbackStops=0,permission='granted',settingCallback,authorization;
+  const recorder={onStart:fn=>events.start=fn,onStop:fn=>events.stop=fn,onError:fn=>events.error=fn,onInterruptionBegin:fn=>events.interrupt=fn,
+   start:()=>starts++,stop:()=>stops++};
+  const playback={stop:()=>playbackStops++,readDuration:()=>({promise:Promise.resolve(2),cancel(){}})};
+  const wx={getRecorderManager:()=>recorder,showToast:x=>toasts.push(x.title),showModal:x=>events.modal=x,openSetting:()=>events.opened=true,
+   getSetting:options=>{if(permission==='deferred')settingCallback=options.success;else options.success({authSetting:permission==='new'?{}:{'scope.record':permission==='granted'}});},
+   authorize:options=>authorization=options,
+   getFileSystemManager:()=>({stat:options=>{assert.ok(options.path);assert.equal(options.recursive,false);options.success({stats:{size:bytes}});},readFile:options=>{assert.ok(options.filePath);if(unreadable)options.fail({errMsg:'read failed',errCode:9});else options.success({data:new ArrayBuffer(bytes)});}}),
+   showLoading(){},hideLoading(){},switchTab(){},chooseMedia:options=>events.choose=options,
+   cloud:{uploadFile:async()=>{if(uploadError)throw uploadError;return {fileID:uploadResult};},callFunction:async args=>{requests.push(args);return {result:{ok:true}};}}};
+  class Clock extends Date { static now(){return now;} }
+  vm.runInNewContext(fs.readFileSync(`${root}/pages/create/index.js`,'utf8'),{Page:x=>page=x,require:id=>id.endsWith('voice-playback')?playback:{ensureOwner:()=>true,ensureAuthed:async()=>({isOwner:true})},wx,
+   console:{error:(...args)=>errors.push(args)},Date:Clock,Promise,Error,ArrayBuffer,
+   setInterval:fn=>{timers.set(++timerId,fn);return timerId;},clearInterval:id=>timers.delete(id)});
+  page.setData=patch=>Object.assign(page.data,patch);page.onLoad();
+  return {page,events,toasts,errors,requests,timers,wx,playback,
+   get starts(){return starts;},get stops(){return stops;},get playbackStops(){return playbackStops;},get settingCallback(){return settingCallback;},get authorization(){return authorization;},
+   permission:value=>permission=value,bytes:value=>bytes=value,unreadable:()=>unreadable=true,upload:value=>{uploadResult=value;uploadError=undefined;},uploadError:()=>uploadError={errMsg:'network down',errCode:12},advance:value=>now+=value};
+ }
+ const gallery=fixture();gallery.page.data.images=['same.jpg','middle.jpg','same.jpg'];
+ gallery.page.removeImage({currentTarget:{dataset:{index:1}}});assert.deepEqual(Array.from(gallery.page.data.images),['same.jpg','same.jpg']);
+ gallery.page.removeImage({currentTarget:{dataset:{index:0}}});assert.deepEqual(Array.from(gallery.page.data.images),['same.jpg']);
+ gallery.page.chooseImages();assert.equal(gallery.events.choose.count,8);gallery.events.choose.success({tempFiles:[{tempFilePath:'again.jpg'}]});assert.deepEqual(Array.from(gallery.page.data.images),['same.jpg','again.jpg']);
+ const released=fixture();released.permission('deferred');released.page.startRecord();released.page.stopRecord();released.settingCallback({authSetting:{'scope.record':true}});assert.equal(released.starts,0);assert.equal(released.page.data.voiceState,'idle');
+ const first=fixture();first.permission('new');first.page.startRecord();first.page.stopRecord();first.authorization.success();assert.equal(first.starts,0);assert.ok(first.toasts.includes('已授权，请重新按住说话'));
+ const denied=fixture();denied.permission('denied');denied.page.startRecord();assert.equal(denied.starts,0);denied.events.modal.success({confirm:true});assert.equal(denied.events.opened,true);assert.equal(denied.page.data.voiceState,'failed');
+ const late=fixture();late.page.startRecord();assert.equal(late.page.data.recording,false);late.page.stopRecord();late.events.start();assert.equal(late.stops,1);assert.equal(late.page.data.recording,false);await late.events.stop({duration:100,tempFilePath:'short.aac'});assert.equal(late.page.data.audioTempPath,'');
+ const short=fixture();short.page.data.audioTempPath='stale.aac';short.page.startRecord();assert.equal(short.page.data.audioTempPath,'');short.events.start();short.page.stopRecord();await short.events.stop({duration:999,tempFilePath:'short.aac'});assert.equal(short.page.data.voiceState,'failed');assert.equal(short.toasts.at(-1),'说话时间太短');
+ short.page.data.text='other content';await short.page.submitPost();assert.equal(short.requests.length,0);short.page.discardAudio();await short.page.submitPost();assert.equal(short.requests.length,1);assert.ok(!Object.hasOwn(short.requests[0].data,'audioDuration'));
+ const failed=fixture();failed.page.data.audioTempPath='stale.aac';failed.page.startRecord();failed.events.error({errMsg:'mic denied',errCode:42});assert.equal(failed.page.data.audioTempPath,'');assert.equal(failed.page.data.voiceState,'failed');assert.equal(failed.errors[0][1].errCode,42);failed.page.data.text='text';await failed.page.submitPost();assert.equal(failed.requests.length,0);
+ // A release/cancel of a retry must not clear the previous failure gate.
+ failed.permission('deferred');failed.page.startRecord();failed.page.stopRecord();failed.settingCallback({authSetting:{'scope.record':true}});await failed.page.submitPost();assert.equal(failed.requests.length,0);
+ for(const invalid of ['empty','unreadable','missing']) {
+  const f=fixture();if(invalid==='empty')f.bytes(0);if(invalid==='unreadable')f.unreadable();
+  f.page.startRecord();f.events.start();f.page.stopRecord();await f.events.stop({duration:1200,tempFilePath:invalid==='missing'?'':'voice.aac'});
+  assert.equal(f.page.data.audioTempPath,'');assert.equal(f.page.data.voiceState,'failed');f.page.data.text='text';await f.page.submitPost();assert.equal(f.requests.length,0);
+ }
+ const success=fixture();success.page.startRecord();success.events.start();assert.equal(success.page.data.recording,true);assert.equal(success.playbackStops,2);success.advance(8000);[...success.timers.values()][0]();assert.equal(success.page.data.recordingElapsed,'08');
+ success.page.stopRecord();assert.equal(success.timers.size,0);await success.events.stop({duration:12000,tempFilePath:'voice.aac'});assert.equal(success.page.data.voiceState,'ready');assert.equal(success.page.data.audioDurationSec,12);
+ await success.page.submitPost();assert.equal(success.requests.length,1);assert.equal(success.requests[0].data.audioFileId,'cloud://env/voice.aac');assert.equal(success.requests[0].data.audioDuration,12);assert.ok(!('audioDurationSec' in success.requests[0].data));assert.equal(success.page.data.voiceState,'idle');
+ for(const [milliseconds,seconds] of [[1000,1],[1499,1],[1500,2],[12499,12],[12500,13],[59999,60],[65000,60]]) {
+  const f=fixture();f.page.startRecord();f.events.start();f.page.stopRecord();await f.events.stop({duration:milliseconds,tempFilePath:'voice.aac'});
+  assert.equal(f.page.data.audioDurationSec,seconds);await f.page.submitPost();assert.equal(f.requests[0].data.audioDuration,seconds);
+ }
+ const withoutVoice=fixture();withoutVoice.page.data.text='no voice';withoutVoice.page.data.audioDurationSec=12;await withoutVoice.page.submitPost();assert.ok(!Object.hasOwn(withoutVoice.requests[0].data,'audioDuration'));
+ for(const invalidDuration of [undefined,NaN,Infinity,0,61,1.5,'12']) {
+  const f=fixture();f.page.data.audioTempPath='voice.aac';f.page.data.voiceState='ready';f.page.data.audioDurationSec=invalidDuration;await f.page.submitPost();assert.equal(f.requests.length,0);
+ }
+ const limit=fixture();limit.page.startRecord();limit.events.start();limit.advance(60000);[...limit.timers.values()][0]();assert.equal(limit.stops,1);assert.equal(limit.timers.size,0);
+ for(const reason of ['hide','interrupt']) {
+  const f=fixture();f.page.startRecord();f.events.start();if(reason==='hide')f.page.onHide();else f.events.interrupt();await f.events.stop({duration:5000,tempFilePath:'interrupted.aac'});assert.equal(f.stops,1);assert.equal(f.page.data.audioTempPath,'');assert.equal(f.timers.size,0);assert.equal(f.page.data.voiceState,'failed');
+ }
+ const hidden=fixture();hidden.permission('deferred');hidden.page.startRecord();hidden.page.onHide();hidden.settingCallback({authSetting:{'scope.record':true}});assert.equal(hidden.starts,0);
+ // Validation and decoder callbacks cannot resurrect an explicitly cleared or failed recording.
+ const processing=fixture();let resolveMetadata;processing.playback.readDuration=()=>({promise:new Promise(resolve=>resolveMetadata=resolve),cancel(){}});
+ processing.page.startRecord();processing.events.start();processing.page.stopRecord();const pending=processing.events.stop({duration:3000,tempFilePath:'voice.aac'});
+ while(!resolveMetadata)await Promise.resolve();processing.page.data.text='text';await processing.page.submitPost();assert.equal(processing.requests.length,0);processing.events.error({errMsg:'late failure',errCode:1});resolveMetadata(3);await pending;assert.equal(processing.page.data.audioTempPath,'');assert.equal(processing.page.data.voiceState,'failed');
+ for(const result of ['throws','',undefined,'https://invalid','cloud://no-path']) {
+  const f=fixture();f.page.startRecord();f.events.start();f.page.stopRecord();await f.events.stop({duration:2000,tempFilePath:'voice.aac'});f.page.data.text='keep draft';
+  if(result==='throws')f.uploadError();else f.upload(result);
+  await f.page.submitPost();assert.equal(f.requests.length,0);assert.equal(f.page.data.text,'keep draft');assert.equal(f.page.data.audioTempPath,'voice.aac');assert.equal(f.page.data.submitting,false);assert.ok(f.toasts.at(-1).includes('语音上传失败'));
+  f.upload('cloud://env/retry.aac');await f.page.submitPost();assert.equal(f.requests.length,1);
+ }
+ const lostFile=fixture();lostFile.page.startRecord();lostFile.events.start();lostFile.page.stopRecord();await lostFile.events.stop({duration:2000,tempFilePath:'voice.aac'});lostFile.unreadable();await lostFile.page.submitPost();assert.equal(lostFile.requests.length,0);assert.equal(lostFile.page.data.voiceState,'failed');
+ console.log('PASS: image index removal/re-add, permission/release/onStart races, short/stale/invalid voice, failure recovery gate, elapsed/60s, hide/interruption, async validation, upload rejection and retry drafts');
+}
+
+async function voicePlaybackTests() {
+ const contexts=[],options=[],errors=[],timers=new Map();let timerId=0;
+ const wx={setInnerAudioOption:option=>{options.push(option);option.success();},createInnerAudioContext(){
+  const handlers={};const context={duration:0,destroyed:false,playing:false,handlers,
+   onPlay:fn=>handlers.play=fn,onPause:fn=>handlers.pause=fn,onEnded:fn=>handlers.ended=fn,onError:fn=>handlers.error=fn,onCanplay:fn=>handlers.canplay=fn,onTimeUpdate:fn=>handlers.time=fn,
+   play(){this.playing=true;handlers.play();},pause(){this.playing=false;handlers.pause();},stop(){this.playing=false;},destroy(){this.destroyed=true;}};
+  contexts.push(context);return context;
+ }};
+ const sandbox={module:{exports:{}},wx,console:{error:(...args)=>errors.push(args)},Promise,Error,Set,Map,
+  setInterval:fn=>{timers.set(++timerId,fn);return timerId;},clearInterval:id=>timers.delete(id),setTimeout:fn=>{timers.set(++timerId,fn);return timerId;},clearTimeout:id=>timers.delete(id)};
+ vm.runInNewContext(fs.readFileSync(`${root}/utils/voice-playback.js`,'utf8'),sandbox);const playback=sandbox.module.exports,states=[];const unsubscribe=playback.subscribe(state=>states.push(state));
+ const pendingPlay=playback.toggle('one','https://one');const switchedPlay=playback.toggle('two','https://two');await Promise.all([pendingPlay,switchedPlay]);assert.equal(contexts.length,1);assert.equal(contexts[0].src,'https://two');assert.equal(states.at(-1).key,'two');assert.equal(states.at(-1).status,'playing');assert.equal(options[0].obeyMuteSwitch,false);
+ await playback.toggle('two','https://two');assert.equal(states.at(-1).status,'paused');await playback.toggle('two','https://two');assert.equal(states.at(-1).status,'playing');playback.stop();assert.equal(contexts[0].playing,false);assert.equal(states.at(-1).key,'');
+ const canceledPlay=playback.toggle('cancel-before-play','https://canceled');playback.stop();await canceledPlay;assert.equal(contexts[0].playing,false);
+ const one=playback.readDuration('https://duration-one'),two=playback.readDuration('https://duration-two');assert.equal(contexts.length,2);contexts[1].duration=12;contexts[1].handlers.canplay();assert.equal(await one.promise,12);assert.equal(contexts[1].destroyed,true);assert.equal(contexts.length,3);contexts[2].duration=3;contexts[2].handlers.time();assert.equal(await two.promise,3);assert.equal(contexts[2].destroyed,true);assert.equal(timers.size,0);
+ const cached=playback.readDuration('https://duration-one');assert.equal(await cached.promise,12);assert.equal(contexts.length,3);
+ const bad=playback.readDuration('https://bad');const rejected=assert.rejects(bad.promise,/语音时长暂不可用/);contexts[3].handlers.error({errMsg:'decoder',errCode:4});await rejected;assert.equal(contexts[3].destroyed,true);assert.equal(timers.size,0);
+ const canceled=playback.readDuration('https://cancel'),queued=playback.readDuration('https://queued');const canceledCheck=assert.rejects(canceled.promise,/取消/),queuedCheck=assert.rejects(queued.promise,/取消/);queued.cancel();canceled.cancel();await Promise.all([canceledCheck,queuedCheck]);assert.equal(contexts[4].destroyed,true);assert.equal(contexts.length,5);assert.equal(timers.size,0);
+ const timeout=playback.readDuration('https://timeout');const timeoutCheck=assert.rejects(timeout.promise,/语音时长暂不可用/);[...timers.values()].at(-1)();await timeoutCheck;assert.equal(contexts[5].destroyed,true);assert.equal(timers.size,0);
+ // Exercise reusable component behavior, including old posts with no duration or failed URL resolution.
+ let definition;vm.runInNewContext(fs.readFileSync(`${root}/components/voice-bar/index.js`,'utf8'),{Component:x=>definition=x,require:()=>playback,console});
+ function component(src,duration=0) {
+  const events=[];const c={data:{...definition.data,src,duration,removable:false,disabled:false},...definition.methods,setData(patch){Object.assign(this.data,patch);},triggerEvent:name=>events.push(name),events};
+  definition.lifetimes.attached.call(c);return c;
+ }
+ const contextCountBeforeBars=contexts.length;
+ const old=component('https://old');assert.equal(old.data.status,'ready');assert.equal(old.data.label,'');assert.equal(contexts.length,contextCountBeforeBars);assert.ok(!('width' in old.data));
+ await old.toggleVoice();contexts[0].duration=12;contexts[0].handlers.canplay();assert.equal(old.data.label,'12″');assert.equal(old.data.playing,true);
+ const missing=component('');assert.equal(missing.data.label,'语音暂不可播放');assert.ok(!missing.data.label.includes('0″'));
+ const preview=component('local.aac',60);assert.equal(preview.data.label,'60″');assert.ok(!('width' in preview.data));await preview.toggleVoice();assert.equal(contexts[0].src,'local.aac');assert.equal(old.data.playing,false);assert.equal(preview.data.playing,true);preview.removeVoice();assert.equal(contexts[0].playing,false);assert.ok(preview.events.includes('remove'));
+ const stored=[];
+ for(const duration of [1,12,60]) {
+  const count=contexts.length;const bar=component(`https://stored-${duration}`,duration);stored.push(bar);
+  assert.equal(bar.data.label,`${duration}″`);assert.equal(bar.data.status,'ready');assert.equal(contexts.length,count);
+ }
+ const invalid=[];
+ for(const duration of [0,61,-1,1.5,'12',NaN,Infinity,null]) {
+  const count=contexts.length;const bar=component(`https://invalid-${invalid.length}`,duration);invalid.push(bar);
+  assert.equal(bar.data.label,'');assert.equal(bar.data.status,'ready');assert.equal(contexts.length,count);
+ }
+ // A stored duration wins over both an existing cache entry and later real playback readings.
+ const priority=component('https://old',7);assert.equal(priority.data.label,'7″');await priority.toggleVoice();contexts[0].duration=18.7;contexts[0].handlers.canplay();contexts[0].handlers.time();assert.equal(priority.data.label,'7″');assert.equal(old.data.label,'19″');
+ definition.pageLifetimes.hide.call(priority);definition.pageLifetimes.show.call(priority);assert.equal(priority.data.label,'7″');
+ const pending=component('https://hidden');definition.pageLifetimes.hide.call(pending);definition.pageLifetimes.show.call(pending);assert.equal(pending.data.label,'');await pending.toggleVoice();contexts[0].duration=5;contexts[0].handlers.time();assert.equal(pending.data.label,'5″');
+ // Old posts stay playable without a stored duration or a pre-playback metadata request.
+ const unknown=component('https://unknown'),twin=component('https://unknown');assert.equal(unknown.data.label,'');assert.equal(twin.data.label,'');assert.ok(!unknown.events.includes('error'));
+ contexts[0].duration=0;await unknown.toggleVoice();assert.equal(contexts[0].src,'https://unknown');assert.equal(unknown.data.playing,true);assert.equal(unknown.data.label,'');
+ contexts[0].duration=12.4;contexts[0].handlers.canplay();assert.equal(unknown.data.label,'13″');assert.equal(twin.data.label,'13″');assert.ok(!('width' in unknown.data));
+ contexts[0].duration=26;contexts[0].handlers.time();assert.equal(unknown.data.label,'26″');assert.equal(twin.data.label,'26″');assert.equal(playback.getDuration('https://unknown'),26);
+ const contextCount=contexts.length;const cachedTwin=component('https://unknown');assert.equal(cachedTwin.data.label,'26″');assert.equal(contexts.length,contextCount);
+ await unknown.toggleVoice();assert.equal(unknown.data.playing,false);assert.equal(unknown.data.label,'26″');await unknown.toggleVoice();assert.equal(unknown.data.playing,true);
+ contexts[0].handlers.error({errMsg:'actual playback failed',errCode:10003});assert.equal(unknown.data.status,'error');assert.equal(unknown.data.label,'语音暂不可播放');assert.equal(unknown.data.playing,false);assert.ok(unknown.events.includes('error'));assert.equal(twin.data.label,'26″');
+ // A late metadata success cannot hide a real playback error; tapping retries playback directly.
+ const lateMetadata=playback.readDuration('https://unknown');const lateReader=contexts.at(-1);lateReader.duration=26;lateReader.handlers.canplay();await lateMetadata.promise;assert.equal(unknown.data.label,'语音暂不可播放');
+ await unknown.toggleVoice();assert.equal(unknown.data.playing,true);assert.equal(unknown.data.label,'26″');
+ const eager=component('https://eager');await eager.toggleVoice();assert.equal(eager.data.playing,true);assert.equal(eager.data.label,'');
+ const markup=fs.readFileSync(`${root}/components/voice-bar/index.wxml`,'utf8');assert.ok(!/[\p{Extended_Pictographic}\uFE0F▶Ⅱ]/u.test(markup));assert.ok(!markup.includes('play-icon'));assert.ok(!markup.includes('style="width:'));assert.ok(markup.includes('暂停语音'));assert.ok(!markup.includes("disabled || status === 'loading'"));
+ assert.ok(fs.readFileSync(`${root}/pages/feed/index.wxml`,'utf8').includes('duration="{{item.audioDuration}}"'));
+ assert.ok(fs.readFileSync(`${root}/pages/post/index.wxml`,'utf8').includes('duration="{{post.audioDuration}}"'));
+ for(const c of [old,missing,preview,priority,pending,unknown,twin,cachedTwin,eager,...stored,...invalid])definition.lifetimes.detached.call(c);unsubscribe();assert.equal(timers.size,0);
+ console.log('PASS: one shared player/mute option, metadata reader cleanup, stored duration shown immediately without metadata and takes priority, invalid/legacy duration playback/cache fallback, errors, full-width waveform and lifecycle');
+}
+
 async function run(){
  reset();delete env.OWNER_OPENID;assert.equal((await admin({action:'createInviteCode'})).ok,false);assert.equal((await auth({action:'bootstrapOwner'})).ok,false);
  env.OWNER_OPENID='owner';actor='stranger';assert.equal((await auth({action:'bootstrapOwner'})).ok,false);assert.equal((await post({action:'createPost',text:'x',images:[]})).ok,false);
@@ -458,6 +637,9 @@ async function run(){
  await statsTests();
  await ownerRoleTests();
  await ownerUiTests();
+ await audioDurationTests();
+ await voiceDraftTests();
+ await voicePlaybackTests();
  console.log('PASS: owner fail-closed, input validation, atomic invite redemption, idempotent user creation, deterministic concurrent likes, cutoff query, tied timestamp pagination (45 posts), enrichment/detail (125 records), media permission/batching, cascading deletion');
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});

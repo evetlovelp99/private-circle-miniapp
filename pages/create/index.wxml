@@ -15,7 +15,10 @@
 
     <view class="section-tip">图片（可多张，与下方视频/实况互斥）</view>
     <view class="image-list">
-      <image class="img" wx:for="{{images}}" wx:key="*this" src="{{item}}" mode="aspectFill" />
+      <view class="image-item" wx:for="{{images}}" wx:key="*this">
+        <image class="img" src="{{item}}" mode="aspectFill" />
+        <button class="remove-image-hit" data-index="{{index}}" catchtap="removeImage" disabled="{{submitting}}" aria-label="删除第{{index + 1}}张图片"><view class="remove-circle">×</view></button>
+      </view>
       <button class="add-image" wx:if="{{images.length < 9}}" bindtap="chooseImages" aria-label="添加图片，最多9张">+</button>
     </view>
 
@@ -60,12 +63,15 @@
         catchtouchend="stopRecord"
         catchtouchcancel="stopRecord"
       >
-        {{recording ? '松开结束' : '按住说话（最长60秒）'}}
+        {{recording ? '● 正在录音 ' + recordingElapsed + '秒 · 松开结束' : voiceState === 'processing' || voiceState === 'stopping' ? '正在处理语音…' : voiceState === 'starting' ? '正在启动录音…' : voiceState === 'permission' ? '正在检查麦克风权限…' : '按住说话（最长60秒）'}}
       </view>
       <block wx:if="{{audioTempPath && !recording}}">
-        <view class="voice-hint">已录一段语音，发布时会一起带上</view>
-        <button size="mini" bindtap="discardAudio">清除语音</button>
+        <view class="voice-preview"><voice-bar src="{{audioTempPath}}" duration="{{audioDurationSec}}" removable disabled="{{submitting}}" bindremove="discardAudio" binderror="onVoiceError" /></view>
       </block>
+      <view wx:if="{{voiceState === 'failed'}}" class="voice-failure">
+        <view class="voice-hint">{{voiceError}}</view>
+        <button class="clear-failed-voice" size="mini" bindtap="discardAudio" disabled="{{submitting}}">清除语音</button>
+      </view>
     </view>
 
     <button class="btn-primary publish-submit" loading="{{submitting}}" disabled="{{submitting}}" bindtap="submitPost">发布</button>

@@ -1,4 +1,7 @@
 const { ensureAuthed, ensureOwner } = require("../../utils/auth");
+const playback = require("../../utils/voice-playback");
+let recorderManager;
+let recorderOwner;
 
 Page({
   data: {
@@ -8,6 +11,10 @@ Page({
     submitting: false,
     recording: false,
     audioTempPath: "",
+    audioDurationSec: 0,
+    voiceState: "idle",
+    voiceError: "",
+    recordingElapsed: "00",
     videoTempPath: "",
     videoThumbTempPath: "",
     videoDurationSec: 0,
@@ -17,6 +24,7 @@ Page({
 
   async onShow() {
     if (!ensureOwner(this, "仅圈主可以发布动态")) return;
+    this._visible = true;
     try {
       const user = await ensureAuthed();
       this.setData({ currentUser: user });
@@ -27,80 +35,237 @@ Page({
 
   onHide() {
     this._ownerDenied = false;
+    this._visible = false;
+    this.cancelRecording();
+    playback.stop();
+  },
+
+  onUnload() {
+    this.onHide();
+    this._unloaded = true;
   },
 
   onLoad() {
     if (!ensureOwner(this, "仅圈主可以发布动态")) return;
+    this._visible = true;
     const rm = wx.getRecorderManager();
     this._rm = rm;
-    rm.onStop((res) => {
-      if (this._discardStop) {
-        this._discardStop = false;
-        this.setData({ recording: false });
-        return;
-      }
-      const duration = typeof res.duration === "number" ? res.duration : 0;
-      this.setData({ recording: false });
-      const path = res.tempFilePath || "";
-      if (!path || duration < 700) {
-        wx.showToast({ title: duration < 700 ? "按住时间太短" : "未录到音频", icon: "none" });
-        return;
-      }
-      this.setData({ audioTempPath: path });
-    });
-    rm.onError(() => {
-      wx.showToast({ title: "录音失败", icon: "none" });
-      this.setData({ recording: false });
-    });
+    recorderOwner = this;
+    // RecorderManager is global and has no off* listeners. Bind once and route to the current page.
+    if (recorderManager !== rm) {
+      recorderManager = rm;
+      rm.onStart(() => recorderOwner && recorderOwner.onRecorderStart());
+      rm.onStop((res) => recorderOwner && recorderOwner.onRecorderStop(res));
+      rm.onError((error) => recorderOwner && recorderOwner.onRecorderError(error));
+      rm.onInterruptionBegin(() => {
+        if (recorderOwner && !recorderOwner._unloaded) recorderOwner.cancelRecording();
+      });
+    }
+  },
+
+  onRecorderError(error) {
+    console.error("[voice:recorder]", { errMsg: error.errMsg, errCode: error.errCode });
+    const session = this._recordSession;
+    this._recordSession = null;
+    this.clearRecordTimer();
+    if (this._unloaded) return;
+    if (session && session.discard) { this.restoreVoiceState(); return; }
+    if (session || this.data.voiceState === "processing") this.failVoice("录音失败，请重新录音或清除语音");
   },
 
   startRecord() {
-    if (!this._rm) return;
-    if (this.data.recording) return;
-    this._discardStop = false;
-    const begin = () => {
-      try {
-        this._rm.start({
-          duration: 60000,
-          format: "aac"
-        });
-        this.setData({ recording: true });
-      } catch (e) {
-        wx.showToast({ title: "无法开始录音", icon: "none" });
-      }
-    };
+    if (!this._rm || !this._visible || this.data.submitting || this.voiceIsBusy()) return;
+    this._pressed = true;
+    const attempt = (this._recordAttempt || 0) + 1;
+    this._recordAttempt = attempt;
+    playback.stop();
+    this.setData({ audioTempPath: "", audioDurationSec: 0, voiceState: "permission", recordingElapsed: "00" });
     wx.getSetting({
       success: (setting) => {
-        if (setting.authSetting["scope.record"]) {
-          begin();
+        if (attempt !== this._recordAttempt || !this._visible) return;
+        const permission = setting.authSetting["scope.record"];
+        if (permission === true) {
+          if (!this._pressed) { this.restoreVoiceState(); return; }
+          this._recordSession = {};
+          this.setData({ voiceState: "starting" });
+          try {
+            this._rm.start({ duration: 60000, format: "aac", sampleRate: 44100, numberOfChannels: 1, encodeBitRate: 96000 });
+          } catch (error) {
+            console.error("[voice:recorder-start]", { errMsg: error.errMsg || error.message, errCode: error.errCode });
+            this._recordSession = null;
+            this.failVoice("无法开始录音，请重新录音或清除语音");
+          }
           return;
         }
+        if (!this._pressed) { this.restoreVoiceState(); return; }
+        if (permission === false) { this.showRecordSettings(); return; }
         wx.authorize({
           scope: "scope.record",
-          success: begin,
-          fail: () =>
-            wx.showModal({
-              title: "需要麦克风权限",
-              content: "请在设置中开启录音权限以发布语音。",
-              confirmText: "去设置",
-              success: (modal) => modal.confirm && wx.openSetting()
-            })
+          success: () => {
+            if (attempt !== this._recordAttempt || !this._visible) return;
+            this._pressed = false;
+            this.restoreVoiceState();
+            wx.showToast({ title: "已授权，请重新按住说话", icon: "none" });
+          },
+          fail: (error) => {
+            if (attempt !== this._recordAttempt || !this._visible) return;
+            console.error("[voice:permission]", { errMsg: error.errMsg, errCode: error.errCode });
+            this.showRecordSettings();
+          }
         });
+      },
+      fail: (error) => {
+        if (attempt !== this._recordAttempt || !this._visible) return;
+        console.error("[voice:permission]", { errMsg: error.errMsg, errCode: error.errCode });
+        this.failVoice("无法检查麦克风权限，请重试或清除语音");
       }
     });
   },
 
+  showRecordSettings() {
+    this._pressed = false;
+    this.failVoice("请开启麦克风权限，或清除语音后发布", false);
+    wx.showModal({
+      title: "需要麦克风权限",
+      content: "请在设置中开启录音权限，返回后重新按住说话。如果微信的系统麦克风权限已关闭，还需在 iPhone 设置中开启。",
+      confirmText: "去设置",
+      success: (modal) => { if (modal.confirm) wx.openSetting(); }
+    });
+  },
+
+  voiceIsBusy() {
+    return !!this._recordSession || ["permission", "starting", "recording", "stopping", "processing"].includes(this.data.voiceState);
+  },
+
+  restoreVoiceState() {
+    this.setData({ voiceState: this._needsVoiceRecovery ? "failed" : "idle", recording: false });
+  },
+
+  failVoice(message, toast = true) {
+    this._voiceRevision = (this._voiceRevision || 0) + 1;
+    if (this._voiceValidation) this._voiceValidation.cancel();
+    this._voiceValidation = null;
+    this._needsVoiceRecovery = true;
+    this._pressed = false;
+    this.setData({ audioTempPath: "", audioDurationSec: 0, voiceState: "failed", voiceError: message, recording: false });
+    if (toast && this._visible) wx.showToast({ title: message, icon: "none" });
+  },
+
+  clearRecordTimer() {
+    clearInterval(this._recordTimer);
+    this._recordTimer = null;
+  },
+
+  onRecorderStart() {
+    if (this._unloaded) { this._rm.stop(); return; }
+    const session = this._recordSession;
+    if (!session) { this._rm.stop(); return; }
+    session.started = true;
+    if (!this._pressed || !this._visible || session.interrupted || session.discard) {
+      this._rm.stop();
+      return;
+    }
+    playback.stop();
+    this._recordStartedAt = Date.now();
+    this.setData({ recording: true, voiceState: "recording", recordingElapsed: "00" });
+    this._recordTimer = setInterval(() => {
+      const seconds = Math.min(60, Math.floor((Date.now() - this._recordStartedAt) / 1000));
+      this.setData({ recordingElapsed: String(seconds).padStart(2, "0") });
+      if (seconds >= 60) this.stopRecord();
+    }, 200);
+  },
+
   stopRecord() {
-    if (!this._rm || !this.data.recording) return;
-    this._rm.stop();
+    this._pressed = false;
+    const session = this._recordSession;
+    if (!session || session.stopping) return;
+    session.stopping = true;
+    this.clearRecordTimer();
+    this.setData({ recording: false, voiceState: "stopping" });
+    // A release before onStart is handled there; stop() cannot reliably cancel start().
+    if (session.started) this._rm.stop();
+  },
+
+  cancelRecording() {
+    this._recordAttempt = (this._recordAttempt || 0) + 1;
+    this._pressed = false;
+    this.clearRecordTimer();
+    const busy = this.voiceIsBusy();
+    if (this._recordSession) {
+      this._recordSession.interrupted = true;
+      this.stopRecord();
+    }
+    this._voiceRevision = (this._voiceRevision || 0) + 1;
+    if (this._voiceValidation) this._voiceValidation.cancel();
+    if (busy) this.failVoice("录音已中断，请重新录音或清除语音", false);
+  },
+
+  async validateAudioFile(path) {
+    if (typeof path !== "string" || !path.trim()) throw new Error("语音文件无效，请重新录音或清除语音");
+    const fs = wx.getFileSystemManager();
+    const stat = await new Promise((resolve, reject) => fs.stat({ path, recursive: false, success: resolve, fail: reject }));
+    if (!Number.isFinite(stat.stats.size) || stat.stats.size <= 0) throw new Error("语音文件为空，请重新录音或清除语音");
+    const file = await new Promise((resolve, reject) => fs.readFile({ filePath: path, success: resolve, fail: reject }));
+    if (!file.data || !file.data.byteLength) throw new Error("语音文件不可读取，请重新录音或清除语音");
+  },
+
+  async onRecorderStop(res) {
+    const session = this._recordSession;
+    if (!session) return;
+    this._recordSession = null;
+    this._pressed = false;
+    this.clearRecordTimer();
+    if (this._unloaded) return;
+    if (session.discard) { this.restoreVoiceState(); return; }
+    if (session.interrupted || !this._visible) return;
+    this.setData({ recording: false, voiceState: "processing" });
+    if (!Number.isFinite(res.duration) || res.duration < 1000) {
+      this.failVoice("说话时间太短");
+      return;
+    }
+    const revision = this._voiceRevision || 0;
+    try {
+      await this.validateAudioFile(res.tempFilePath);
+      if (revision !== (this._voiceRevision || 0) || !this._visible) return;
+      // Verify the decoder can load the file; draft duration still comes only from the recorder.
+      const request = playback.readDuration(res.tempFilePath, true);
+      this._voiceValidation = request;
+      await request.promise;
+      if (this._voiceValidation === request) this._voiceValidation = null;
+      if (revision !== (this._voiceRevision || 0) || !this._visible) return;
+      this._needsVoiceRecovery = false;
+      this.setData({ audioTempPath: res.tempFilePath, audioDurationSec: Math.max(1, Math.min(60, Math.round(res.duration / 1000))), voiceState: "ready", voiceError: "" });
+    } catch (error) {
+      if (revision !== (this._voiceRevision || 0) || !this._visible) return;
+      console.error("[voice:file]", { errMsg: error.errMsg || error.message, errCode: error.errCode });
+      this.failVoice("语音文件无效，请重新录音或清除语音");
+    }
+  },
+
+  onVoiceError() {
+    this.failVoice("语音暂不可播放，请重新录音或清除语音");
   },
 
   discardAudio() {
-    if (this.data.recording) {
-      this._discardStop = true;
-      this._rm.stop();
+    if (this.data.submitting) return;
+    this._recordAttempt = (this._recordAttempt || 0) + 1;
+    this._voiceRevision = (this._voiceRevision || 0) + 1;
+    this._pressed = false;
+    this._needsVoiceRecovery = false;
+    playback.stop();
+    if (this._voiceValidation) this._voiceValidation.cancel();
+    if (this._recordSession) {
+      this._recordSession.discard = true;
+      this.stopRecord();
     }
-    this.setData({ audioTempPath: "", recording: false });
+    this.setData({ audioTempPath: "", audioDurationSec: 0, voiceState: "idle", voiceError: "", recording: false });
+  },
+
+  removeImage(e) {
+    if (this.data.submitting) return;
+    const index = Number(e.currentTarget.dataset.index);
+    if (!Number.isInteger(index) || index < 0 || index >= this.data.images.length) return;
+    this.setData({ images: this.data.images.filter((path, position) => position !== index) });
   },
 
   onTextInput(e) {
@@ -237,7 +402,21 @@ Page({
   async uploadAudio() {
     const path = this.data.audioTempPath;
     if (!path) return "";
-    return this.uploadOne(path, "audio", "aac");
+    try {
+      await this.validateAudioFile(path);
+    } catch (error) {
+      console.error("[voice:file]", { errMsg: error.errMsg || error.message, errCode: error.errCode });
+      this.failVoice("语音文件无效，请重新录音或清除语音", false);
+      throw new Error("语音文件无效，请重新录音或清除语音");
+    }
+    try {
+      const fileID = await this.uploadOne(path, "audio", "aac");
+      if (typeof fileID !== "string" || !/^cloud:\/\/[^/\s]+\/[^\s]+$/.test(fileID)) throw new Error("上传未返回有效文件ID");
+      return fileID;
+    } catch (error) {
+      console.error("[voice:upload]", { errMsg: error.errMsg || error.message, errCode: error.errCode });
+      throw new Error("语音上传失败，请重试，草稿已保留");
+    }
   },
 
   async uploadVideoBundle() {
@@ -273,10 +452,15 @@ Page({
   },
 
   resetDraft() {
+    playback.stop();
+    this._needsVoiceRecovery = false;
     this.setData({
       text: "",
       images: [],
       audioTempPath: "",
+      audioDurationSec: 0,
+      voiceState: "idle",
+      voiceError: "",
       videoTempPath: "",
       videoThumbTempPath: "",
       videoDurationSec: 0,
@@ -287,9 +471,24 @@ Page({
 
   async submitPost() {
     if (!ensureOwner(this, "仅圈主可以发布动态")) return;
+    if (this.data.submitting) return;
+    if (this.voiceIsBusy()) {
+      wx.showToast({ title: this.data.recording ? "请先结束录音" : "语音处理中，请稍候", icon: "none" });
+      return;
+    }
+    if (this._needsVoiceRecovery || this.data.voiceState === "failed") {
+      wx.showToast({ title: "语音失败，请重新录音或清除语音后发布", icon: "none" });
+      return;
+    }
     const hasText = !!this.data.text.trim();
     const hasGallery = this.data.images.length > 0;
     const hasVoice = !!this.data.audioTempPath;
+    const audioDuration = this.data.audioDurationSec;
+    if (hasVoice && (this.data.voiceState !== "ready" || !Number.isInteger(audioDuration) || audioDuration < 1 || audioDuration > 60)) {
+      this.failVoice("语音文件无效，请重新录音或清除语音");
+      return;
+    }
+    const voicePath = this.data.audioTempPath;
     const hasPlainVideo = !!this.data.videoTempPath;
     const hasLiveCover = !!this.data.liveCoverTempPath;
     const hasLiveMotion = !!this.data.liveMotionTempPath;
@@ -314,13 +513,16 @@ Page({
     }
 
     this.setData({ submitting: true });
-    wx.showLoading({ title: "上传中" });
+    wx.showLoading({ title: "上传中", mask: true });
     try {
       let imageFileIds = [];
       let videoFileId = "";
       let videoThumbFileId = "";
       let liveMotionFileId = "";
       let audioFileId = "";
+
+      // Voice must pass validation/upload before the post can be created.
+      // Only voice posts send the validated recorder duration.
 
       if (hasLive) {
         const live = await this.uploadLivePair();
@@ -339,6 +541,10 @@ Page({
         audioFileId = audio;
       }
 
+      if (hasVoice && (this.data.audioTempPath !== voicePath || this.data.voiceState !== "ready" ||
+          typeof audioFileId !== "string" || !/^cloud:\/\/[^/\s]+\/[^\s]+$/.test(audioFileId))) {
+        throw new Error("语音未能上传，请检查语音后重试");
+      }
       const { result } = await wx.cloud.callFunction({
         name: "post",
         data: {
@@ -346,6 +552,7 @@ Page({
           text: this.data.text.trim(),
           images: imageFileIds,
           audioFileId: audioFileId || "",
+          ...(hasVoice ? { audioDuration } : {}),
           videoFileId: videoFileId || "",
           videoThumbFileId: videoThumbFileId || "",
           liveMotionFileId: liveMotionFileId || ""

@@ -1,6 +1,7 @@
 {
   "navigationBarTitleText": "发布动态",
   "usingComponents": {
-    "blob-avatar": "/components/blob-avatar/index"
+    "blob-avatar": "/components/blob-avatar/index",
+    "voice-bar": "/components/voice-bar/index"
   }
 }

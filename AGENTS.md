@@ -21,6 +21,7 @@
 - Default nickname is generated in `cloudfunctions/auth/index.js` → `ensureUser(openid)` as `用户${openid.slice(-4)}`.
 - Posts store `authorId` (openid); comments store `userId` (openid). Nicknames are NOT denormalized.
   `listPosts` / `getPostDetail` resolve names at read time via `getUsersMap`.
+- `posts.audioDuration` is integer seconds from 1–60, stored only on posts with audio; old posts may lack it.
 - `blob-avatar` hashes the `identity` prop. Pages pass openid first, nickname only as fallback. Keep it that way.
 - The only user cache is `app.globalData.user`. There is no wx storage cache for the user.
 - `user.isOwner` is a boolean computed by auth from the caller's cloud-context OPENID and a configured `OWNER_OPENID`.

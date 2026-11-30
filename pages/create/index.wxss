@@ -5,7 +5,11 @@
 .textarea { width: 100%; min-height: 260rpx; padding: 24rpx; border: var(--line); border-radius: 36rpx; background: var(--card); font-size: 29rpx; line-height: 1.7; }
 .text-placeholder { color: var(--ink-2); }
 .image-list { display: flex; flex-wrap: wrap; gap: 12rpx; margin-bottom: 24rpx; }
-.img, .add-image { width: calc((100% - 24rpx) / 3); height: 176rpx; border-radius: 24rpx; }
+.image-item, .add-image { width: calc((100% - 24rpx) / 3); height: 176rpx; border-radius: 24rpx; }
+.image-item { position: relative; min-width: 0; }
+.img { display: block; width: 100%; height: 100%; border-radius: 24rpx; }
+.remove-image-hit { position: absolute; top: -12rpx; right: -12rpx; display: flex; align-items: flex-start; justify-content: flex-end; width: 88rpx; height: 88rpx; margin: 0; padding: 8rpx; background: transparent; border: none; }
+.remove-circle { display: flex; align-items: center; justify-content: center; width: 48rpx; height: 48rpx; background: var(--card); border: 4rpx solid var(--ink); border-radius: 999rpx; color: var(--ink); font-size: 36rpx; line-height: 1; }
 .add-image { display: flex; align-items: center; justify-content: center; margin: 0; padding: 0; border: 4rpx dashed var(--ink); background: var(--blue-light); font-size: 60rpx; }
 .section-tip { margin: 28rpx 0 16rpx; color: var(--ink-2); font-size: 24rpx; }
 .video-preview { margin: 16rpx 0; }
@@ -18,4 +22,7 @@
 .voice-block { margin: 28rpx 0; }
 .record-chip { text-align: center; padding: 24rpx 16rpx; border: var(--line); border-radius: 999rpx; background: var(--blue-light); font-weight: 600; }
 .record-chip.recording { background: var(--pink); }
+.voice-preview { margin-top: 20rpx; min-width: 0; }
+.voice-failure { margin-top: 16rpx; }
+.clear-failed-voice { margin: 0; }
 .publish-submit { display: block; width: 100%; background: var(--orange); color: var(--card); font-size: 32rpx; padding: 24rpx; margin-top: 32rpx; }

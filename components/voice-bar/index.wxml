@@ -1,0 +1,7 @@
+<view class="voice-row">
+  <button class="voice-pill" catchtap="toggleVoice" disabled="{{disabled || !src}}" aria-label="{{(playing ? '暂停语音' : '播放语音') + (label ? '，' + label : '')}}">
+    <view class="voice-wave {{playing ? 'is-playing' : ''}}" aria-hidden="true"><view /><view /><view /><view /><view /></view>
+    <text wx:if="{{buffering || label}}" class="voice-duration">{{buffering ? '加载中' : label}}</text>
+  </button>
+  <button wx:if="{{removable}}" class="remove-hit" catchtap="removeVoice" disabled="{{disabled}}" aria-label="删除语音"><view class="remove-circle">×</view></button>
+</view>

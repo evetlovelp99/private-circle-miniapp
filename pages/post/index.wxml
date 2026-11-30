@@ -7,8 +7,8 @@
       <button wx:if="{{canDelete}}" class="danger" size="mini" bindtap="onDelete">删除</button>
     </view>
     <view class="text" wx:if="{{post.text}}">{{post.text}}</view>
-    <view class="audio-wrap" wx:if="{{audioUrl}}">
-      <audio class="audio" controls="{{true}}" src="{{audioUrl}}" />
+    <view class="audio-wrap" wx:if="{{post.audio}}">
+      <voice-bar src="{{audioUrl}}" duration="{{post.audioDuration}}" />
     </view>
 
     <view wx:if="{{hasLive && liveMotionUrl}}" class="video-wrap">

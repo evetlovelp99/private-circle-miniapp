@@ -109,11 +109,16 @@ async function handle(event) {
     if (!isOwner(OPENID)) return { ok: false, msg: "仅圈主可以发布动态" };
     const invalid = validatePost(event);
     if (invalid) return { ok: false, msg: invalid };
+    if (event.audioFileId && (!Number.isFinite(event.audioDuration) || !Number.isInteger(event.audioDuration) ||
+        event.audioDuration < 1 || event.audioDuration > 60)) {
+      return { ok: false, msg: "语音时长必须为1至60的整数秒" };
+    }
     const post = {
       authorId: OPENID,
       text: event.text || "",
       images: event.images || [],
       audio: event.audioFileId || "",
+      ...(event.audioFileId ? { audioDuration: event.audioDuration } : {}),
       video: event.videoFileId || "",
       videoThumb: event.videoThumbFileId || "",
       liveMotion: event.liveMotionFileId || "",

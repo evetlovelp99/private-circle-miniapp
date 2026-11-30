@@ -1,4 +1,5 @@
 const { ensureAuthed } = require("../../utils/auth");
+const playback = require("../../utils/voice-playback");
 
 Page({
   data: {
@@ -14,6 +15,14 @@ Page({
     comments: [],
     content: "",
     canDelete: false
+  },
+
+  onHide() {
+    playback.stop();
+  },
+
+  onUnload() {
+    playback.stop();
   },
 
   async onLoad(options) {
