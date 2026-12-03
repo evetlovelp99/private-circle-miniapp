@@ -13,7 +13,7 @@
       bindinput="onTextInput"
     />
 
-    <view class="section-tip">图片（可多张，与下方视频/实况互斥）</view>
+    <view class="section-tip">图片（可多张，与下方视频互斥）</view>
     <view class="image-list">
       <view class="image-item" wx:for="{{images}}" wx:key="*this">
         <image class="img" src="{{item}}" mode="aspectFill" />
@@ -22,7 +22,7 @@
       <button class="add-image" wx:if="{{images.length < 9}}" bindtap="chooseImages" aria-label="添加图片，最多9张">+</button>
     </view>
 
-    <view class="section-tip">视频（一条最长约 5 分钟）</view>
+    <view class="section-tip">视频（可从相册选择，拍摄最长 60 秒）</view>
     <view wx:if="{{videoTempPath}}" class="video-preview">
       <video
         class="preview-video"
@@ -35,26 +35,6 @@
       <button size="mini" bindtap="discardVideo">移除视频</button>
     </view>
     <button wx:else bindtap="chooseVideo">选视频</button>
-
-    <view class="section-tip">实况（先封面原图，再选动态短视频 ≤60 秒）</view>
-    <view wx:if="{{liveCoverTempPath}}" class="live-row">
-      <image class="live-cover" src="{{liveCoverTempPath}}" mode="aspectFill" />
-      <text class="live-label">封面</text>
-    </view>
-    <view wx:if="{{liveMotionTempPath}}" class="video-preview">
-      <video
-        class="preview-video"
-        src="{{liveMotionTempPath}}"
-        controls
-        show-center-play-btn="{{true}}"
-      />
-      <text class="live-label">动态片段</text>
-    </view>
-    <view class="btn-row">
-      <button size="mini" bindtap="chooseLiveCover">1 实况封面</button>
-      <button size="mini" bindtap="chooseLiveMotion">2 实况动态</button>
-      <button wx:if="{{liveCoverTempPath || liveMotionTempPath}}" size="mini" bindtap="discardLive">清除实况</button>
-    </view>
 
     <view class="voice-block">
       <view

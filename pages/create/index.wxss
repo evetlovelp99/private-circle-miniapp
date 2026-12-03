@@ -14,11 +14,7 @@
 .section-tip { margin: 28rpx 0 16rpx; color: var(--ink-2); font-size: 24rpx; }
 .video-preview { margin: 16rpx 0; }
 .preview-video { display: block; width: 100%; height: 320rpx; border: var(--line); border-radius: 24rpx; background: var(--ink); margin-bottom: 12rpx; }
-.meta, .live-label, .voice-hint { display: block; color: var(--ink-2); font-size: 24rpx; margin: 12rpx 0; }
-.live-row { margin: 16rpx 0; }
-.live-cover { width: 184rpx; height: 184rpx; }
-.btn-row { display: flex; flex-wrap: wrap; gap: 12rpx; }
-.btn-row button { margin: 0; }
+.meta, .voice-hint { display: block; color: var(--ink-2); font-size: 24rpx; margin: 12rpx 0; }
 .voice-block { margin: 28rpx 0; }
 .record-chip { text-align: center; padding: 24rpx 16rpx; border: var(--line); border-radius: 999rpx; background: var(--blue-light); font-weight: 600; }
 .record-chip.recording { background: var(--pink); }

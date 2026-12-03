@@ -336,7 +336,7 @@ async function ownerUiTests() {
   const f=fixture(user);f.definition.lifetimes.attached.call(f.tab);assert.equal(f.tab.data.isOwner,false);
   f.tab.switchTab({currentTarget:{dataset:{url:'/pages/create/index'}}});assert.equal(f.navigation.length,0);
   const create=f.page('create');create.onLoad();await create.onShow();
-  create.uploadImages=()=>{throw Error('non-owner uploaded media');};create.uploadVideoBundle=create.uploadImages;create.uploadAudio=create.uploadImages;create.uploadLivePair=create.uploadImages;
+  create.uploadImages=()=>{throw Error('non-owner uploaded media');};create.uploadVideoBundle=create.uploadImages;create.uploadAudio=create.uploadImages;
   create.data.text='draft';create.data.images=['local.jpg'];await create.submitPost();
   assert.equal(f.requests.length,0);assert.equal(f.navigation.at(-1),'/pages/feed/index');assert.equal(f.toasts.at(-1),'仅圈主可以发布动态');
   assert.equal(f.toasts.filter(t=>t==='仅圈主可以发布动态').length,2); // One tab attempt and one guarded page entry.
@@ -459,6 +459,44 @@ async function audioDurationTests() {
  console.log('PASS: audioDuration integer/range validation before writes, conditional storage, cloud-context author, owner check before input access, unchanged list/detail passthrough and no legacy migration');
 }
 
+async function legacyLiveDisplayTests() {
+ reset();
+ rows.users.push({_id:'owner',openid:'owner',nickname:'圈主'},{_id:'member',openid:'member',nickname:'圈友'});
+ rows.relations.push({_id:'r',ownerUserId:'owner',viewerUserId:'member'});
+ rows.posts.push({_id:'legacy-live',authorId:'owner',text:'old live post',images:['cloud://env/poster.jpg'],liveMotion:'cloud://env/motion.mp4',createdAt:'2026-01-01T00:00:00.000Z'});
+ actor='member';
+ const before=JSON.stringify(rows),toasts=[];
+ let missingMedia=false;
+ function client(name) {
+  let page;
+  const wx={showLoading(){},hideLoading(){},showNavigationBarLoading(){},hideNavigationBarLoading(){},showToast:x=>toasts.push(x.title),
+   cloud:{callFunction:async({name,data})=>{
+    const result=await (name==='post'?post:auth)(data);
+    return {result:missingMedia && name==='post'?{...result,mediaUrls:{}}:result};
+   }}};
+  vm.runInNewContext(fs.readFileSync(`${root}/pages/${name}/index.js`,'utf8'),{
+   Page:x=>page=x,require:id=>id.endsWith('/time')?require(`${root}/utils/time`):{},wx,console
+  });
+  page.setData=patch=>Object.assign(page.data,patch);return page;
+ }
+ const feed=client('feed'),detail=client('post');detail.data.postId='legacy-live';
+ for(const missing of [false,true]) {
+  missingMedia=missing;
+  await feed.loadPosts();await detail.loadDetail();
+  assert.equal(feed.data.posts.length,1);assert.equal(detail.data.post._id,'legacy-live');
+  for(const rendered of [feed.data.posts[0],detail.data]) {
+   assert.equal(rendered.hasLive,true);
+   assert.equal(rendered.livePosterUrl,missing?'':'https://media/cloud://env/poster.jpg');
+   assert.equal(rendered.liveMotionUrl,missing?'':'https://media/cloud://env/motion.mp4');
+   assert.equal(rendered.showVideoOnly,false);
+  }
+ }
+ assert.equal(toasts.length,0);assert.equal(JSON.stringify(rows),before);
+ assert.ok(fs.readFileSync(`${root}/pages/feed/index.wxml`,'utf8').includes('wx:if="{{item.hasLive && item.liveMotionUrl}}"'));
+ assert.ok(fs.readFileSync(`${root}/pages/post/index.wxml`,'utf8').includes('wx:if="{{hasLive && liveMotionUrl}}"'));
+ console.log('PASS: legacy live feed/detail poster and motion URL mapping, missing media safety, read-only compatibility');
+}
+
 async function voiceDraftTests() {
  function fixture() {
   let page, now=100000, bytes=16, unreadable=false, uploadResult='cloud://env/voice.aac', uploadError;
@@ -481,6 +519,63 @@ async function voiceDraftTests() {
    get starts(){return starts;},get stops(){return stops;},get playbackStops(){return playbackStops;},get settingCallback(){return settingCallback;},get authorization(){return authorization;},
    permission:value=>permission=value,bytes:value=>bytes=value,unreadable:()=>unreadable=true,upload:value=>{uploadResult=value;uploadError=undefined;},uploadError:()=>uploadError={errMsg:'network down',errCode:12},advance:value=>now+=value};
  }
+ // Device pickers validate recording limits; the simulator stub alone cannot catch invalid options.
+ const videoChoice=fixture();videoChoice.page.data.images=['old.jpg'];videoChoice.page.chooseVideo();
+ const videoOptions=videoChoice.events.choose;
+ assert.equal(videoOptions.count,1);assert.deepEqual(Array.from(videoOptions.mediaType),['video']);
+ assert.deepEqual(Array.from(videoOptions.sourceType),['album','camera']);assert.equal(videoOptions.camera,'back');
+ assert.ok(Number.isFinite(videoOptions.maxDuration) && videoOptions.maxDuration>=3 && videoOptions.maxDuration<=60);assert.equal(videoOptions.maxDuration,60);
+ videoOptions.success({tempFiles:[{tempFilePath:'selected.mp4',thumbTempFilePath:'selected.jpg',duration:5000}]});
+ assert.equal(videoChoice.page.data.videoTempPath,'selected.mp4');assert.equal(videoChoice.page.data.videoThumbTempPath,'selected.jpg');
+ assert.equal(videoChoice.page.data.images.length,0);assert.equal(videoChoice.toasts.length,0);assert.equal(videoChoice.errors.length,0);
+ const cancelVideo=fixture();cancelVideo.page.data.text='keep draft';cancelVideo.page.data.images=['keep.jpg'];
+ const cancelDraft=JSON.stringify(cancelVideo.page.data);cancelVideo.page.chooseVideo();cancelVideo.events.choose.fail({errMsg:'chooseMedia:fail cancel'});
+ assert.equal(cancelVideo.toasts.length,0);assert.equal(cancelVideo.errors.length,0);assert.equal(JSON.stringify(cancelVideo.page.data),cancelDraft);
+ const failedVideo=fixture();failedVideo.page.data.text='keep draft';failedVideo.page.data.images=['keep.jpg'];
+ const failedDraft=JSON.stringify(failedVideo.page.data);failedVideo.page.chooseVideo();failedVideo.events.choose.fail({errMsg:'chooseMedia:fail permission denied',errCode:42});
+ assert.deepEqual(failedVideo.toasts,['视频选择失败，请重试']);assert.equal(failedVideo.errors.length,1);
+ assert.equal(failedVideo.errors[0][0],'[video:choose]');assert.equal(failedVideo.errors[0][1].errMsg,'chooseMedia:fail permission denied');assert.equal(failedVideo.errors[0][1].errCode,42);
+ assert.equal(JSON.stringify(failedVideo.page.data),failedDraft);
+ const thrownVideo=fixture();const thrownDraft=JSON.stringify(thrownVideo.page.data);
+ thrownVideo.wx.chooseMedia=()=>{const error=new Error('native picker unavailable');error.errCode=43;throw error;};
+ assert.doesNotThrow(()=>thrownVideo.page.chooseVideo());assert.deepEqual(thrownVideo.toasts,['视频选择失败，请重试']);assert.equal(thrownVideo.errors.length,1);
+ assert.equal(thrownVideo.errors[0][0],'[video:choose]');assert.equal(thrownVideo.errors[0][1].errMsg,'native picker unavailable');assert.equal(thrownVideo.errors[0][1].errCode,43);
+ assert.equal(JSON.stringify(thrownVideo.page.data),thrownDraft);
+ console.log('PASS: video picker options (3–60s, album/camera, back camera), success, silent cancel, failure toast/log and synchronous exception');
+ // Exercise each supported publishing path through the real selection/recording and upload methods.
+ for(const kind of ['text','image','video','voice']) {
+  const f=fixture(),uploads=[];
+  f.wx.cloud.uploadFile=async options=>{uploads.push(options.filePath);return {fileID:`cloud://env/${options.filePath}`};};
+  if(kind==='text')f.page.onTextInput({detail:{value:' text only '}});
+  if(kind==='image') {
+   f.page.setData({videoTempPath:'old.mp4',videoThumbTempPath:'old.jpg',videoDurationSec:5});
+   f.page.chooseImages();f.events.choose.success({tempFiles:[{tempFilePath:'photo.jpg'}]});
+   assert.equal(f.page.data.videoTempPath,'');assert.equal(f.page.data.videoThumbTempPath,'');assert.equal(f.page.data.videoDurationSec,0);
+  }
+  if(kind==='video') {
+   f.page.setData({images:['old.jpg']});f.page.chooseVideo();
+   f.events.choose.success({tempFiles:[{tempFilePath:'video.mp4',thumbTempFilePath:'thumb.jpg',duration:5000}]});
+   assert.equal(f.page.data.images.length,0);
+  }
+  if(kind==='voice') {
+   f.page.startRecord();f.events.start();f.page.stopRecord();await f.events.stop({duration:12000,tempFilePath:'voice.aac'});
+  }
+  await f.page.submitPost();assert.equal(f.requests.length,1,kind);
+  const request=f.requests[0];assert.equal(request.name,'post');assert.equal(request.data.action,'createPost');
+  assert.ok(Object.keys(request.data).every(key=>!/live/i.test(key)),kind);
+  assert.deepEqual(Object.keys(request.data).sort(),['action','text','images','audioFileId','videoFileId','videoThumbFileId',...(kind==='voice'?['audioDuration']:[])].sort());
+  assert.equal(request.data.text,kind==='text'?'text only':'');
+  assert.deepEqual(Array.from(request.data.images),kind==='image'?['cloud://env/photo.jpg']:[]);
+  assert.equal(request.data.videoFileId,kind==='video'?'cloud://env/video.mp4':'');
+  assert.equal(request.data.videoThumbFileId,kind==='video'?'cloud://env/thumb.jpg':'');
+  assert.equal(request.data.audioFileId,kind==='voice'?'cloud://env/voice.aac':'');
+  if(kind==='voice')assert.equal(request.data.audioDuration,12);
+  assert.deepEqual(uploads,({text:[],image:['photo.jpg'],video:['video.mp4','thumb.jpg'],voice:['voice.aac']})[kind]);
+  assert.equal(f.page.data.text,'');assert.equal(f.page.data.images.length,0);assert.equal(f.page.data.videoTempPath,'');assert.equal(f.page.data.audioTempPath,'');
+ }
+ const markup=fs.readFileSync(`${root}/pages/create/index.wxml`,'utf8');
+ assert.ok(!/实况|live/i.test(markup));assert.ok(markup.includes('图片（可多张，与下方视频互斥）'));assert.ok(markup.includes('catchtap="removeImage"'));
+ console.log('PASS: text/image/video/voice create requests omit all live fields, normal uploads/reset, image/video mutual exclusion, no live publishing UI');
  const gallery=fixture();gallery.page.data.images=['same.jpg','middle.jpg','same.jpg'];
  gallery.page.removeImage({currentTarget:{dataset:{index:1}}});assert.deepEqual(Array.from(gallery.page.data.images),['same.jpg','same.jpg']);
  gallery.page.removeImage({currentTarget:{dataset:{index:0}}});assert.deepEqual(Array.from(gallery.page.data.images),['same.jpg']);
@@ -638,6 +733,7 @@ async function run(){
  await ownerRoleTests();
  await ownerUiTests();
  await audioDurationTests();
+ await legacyLiveDisplayTests();
  await voiceDraftTests();
  await voicePlaybackTests();
  console.log('PASS: owner fail-closed, input validation, atomic invite redemption, idempotent user creation, deterministic concurrent likes, cutoff query, tied timestamp pagination (45 posts), enrichment/detail (125 records), media permission/batching, cascading deletion');

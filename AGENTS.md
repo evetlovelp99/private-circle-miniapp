@@ -78,6 +78,9 @@
 
 ## Decided — do not build
 - Per-post visibility selector. All members see all posts.
+- 实况 (Live Photo) was removed from publishing: mini programs cannot read real iOS Live Photos, and the cover + short video workaround was rejected.
+- Old live posts remain display-only: preserve feed/detail display using `images[0]` as the poster, `liveMotion` as the motion, and the `livePosterUrl` / `liveMotionUrl` mappings. Do not delete or migrate historical data.
+- Cloud `post` still accepts the existing live fields; the frontend must no longer send any live fields (including empty strings) when creating posts. This publishing removal requires no cloud function or database change, and no deployment.
 
 ## Workflow rules
 1. For any task: **read the relevant code first and list a plan. Do not modify files until the user confirms.**

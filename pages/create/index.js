@@ -17,9 +17,7 @@ Page({
     recordingElapsed: "00",
     videoTempPath: "",
     videoThumbTempPath: "",
-    videoDurationSec: 0,
-    liveCoverTempPath: "",
-    liveMotionTempPath: ""
+    videoDurationSec: 0
   },
 
   async onShow() {
@@ -284,84 +282,51 @@ Page({
         const files = res.tempFiles.map((f) => f.tempFilePath);
         this.setData({
           images: this.data.images.concat(files).slice(0, 9),
-          ...this.clearVideoAndLivePayload()
+          ...this.clearVideoPayload()
         });
       }
     });
   },
 
-  clearVideoAndLivePayload() {
+  clearVideoPayload() {
     return {
       videoTempPath: "",
       videoThumbTempPath: "",
-      videoDurationSec: 0,
-      liveCoverTempPath: "",
-      liveMotionTempPath: ""
+      videoDurationSec: 0
     };
   },
 
   chooseVideo() {
-    wx.chooseMedia({
-      count: 1,
-      mediaType: ["video"],
-      maxDuration: 300,
-      sourceType: ["album", "camera"],
-      success: (res) => {
-        const f = res.tempFiles[0];
-        if (!f || !f.tempFilePath) return;
-        this.setData({
-          videoTempPath: f.tempFilePath,
-          videoThumbTempPath: f.thumbTempFilePath || "",
-          videoDurationSec: Math.round((f.duration || 0) / 1000) || 0,
-          images: [],
-          liveCoverTempPath: "",
-          liveMotionTempPath: "",
-          audioTempPath: ""
-        });
-      }
-    });
-  },
-
-  chooseLiveCover() {
-    wx.chooseMedia({
-      count: 1,
-      mediaType: ["image"],
-      sizeType: ["original"],
-      sourceType: ["album", "camera"],
-      success: (res) => {
-        const p = res.tempFiles[0]?.tempFilePath;
-        if (!p) return;
-        this.setData({
-          liveCoverTempPath: p,
-          images: [],
-          videoTempPath: "",
-          videoThumbTempPath: "",
-          videoDurationSec: 0,
-          audioTempPath: ""
-        });
-      }
-    });
-  },
-
-  chooseLiveMotion() {
-    wx.chooseMedia({
-      count: 1,
-      mediaType: ["video"],
-      maxDuration: 60,
-      sourceType: ["album", "camera"],
-      success: (res) => {
-        const f = res.tempFiles[0];
-        if (!f || !f.tempFilePath) return;
-        this.setData({
-          liveMotionTempPath: f.tempFilePath,
-          images: [],
-          videoTempPath: "",
-          videoThumbTempPath: "",
-          videoDurationSec: 0,
-          audioTempPath: ""
-        });
-      }
-    });
+    const showError = (error) => {
+      console.error("[video:choose]", { errMsg: error?.errMsg || error?.message || "", errCode: error?.errCode });
+      wx.showToast({ title: "视频选择失败，请重试", icon: "none" });
+    };
+    try {
+      wx.chooseMedia({
+        count: 1,
+        mediaType: ["video"],
+        maxDuration: 60,
+        sourceType: ["album", "camera"],
+        camera: "back",
+        success: (res) => {
+          const f = res.tempFiles[0];
+          if (!f || !f.tempFilePath) return;
+          this.setData({
+            videoTempPath: f.tempFilePath,
+            videoThumbTempPath: f.thumbTempFilePath || "",
+            videoDurationSec: Math.round((f.duration || 0) / 1000) || 0,
+            images: [],
+            audioTempPath: ""
+          });
+        },
+        fail: (error) => {
+          if (String(error?.errMsg || "").includes("cancel")) return;
+          showError(error);
+        }
+      });
+    } catch (error) {
+      showError(error);
+    }
   },
 
   discardVideo() {
@@ -369,13 +334,6 @@ Page({
       videoTempPath: "",
       videoThumbTempPath: "",
       videoDurationSec: 0
-    });
-  },
-
-  discardLive() {
-    this.setData({
-      liveCoverTempPath: "",
-      liveMotionTempPath: ""
     });
   },
 
@@ -435,22 +393,6 @@ Page({
     return { videoFileId, videoThumbFileId };
   },
 
-  async uploadLivePair() {
-    const cover = this.data.liveCoverTempPath;
-    const motion = this.data.liveMotionTempPath;
-    if (!cover || !motion) {
-      return { images: [], liveMotionFileId: "" };
-    }
-    const [coverId, motionId] = await Promise.all([
-      this.uploadOne(cover, "live_cover", "jpg"),
-      this.uploadOne(motion, "live_motion", "mp4")
-    ]);
-    return {
-      images: [coverId],
-      liveMotionFileId: motionId
-    };
-  },
-
   resetDraft() {
     playback.stop();
     this._needsVoiceRecovery = false;
@@ -463,9 +405,7 @@ Page({
       voiceError: "",
       videoTempPath: "",
       videoThumbTempPath: "",
-      videoDurationSec: 0,
-      liveCoverTempPath: "",
-      liveMotionTempPath: ""
+      videoDurationSec: 0
     });
   },
 
@@ -490,21 +430,8 @@ Page({
     }
     const voicePath = this.data.audioTempPath;
     const hasPlainVideo = !!this.data.videoTempPath;
-    const hasLiveCover = !!this.data.liveCoverTempPath;
-    const hasLiveMotion = !!this.data.liveMotionTempPath;
-    const hasLive = hasLiveCover && hasLiveMotion;
-
-    if (hasLiveCover && !hasLiveMotion) {
-      wx.showToast({ title: "请再选实况动态视频", icon: "none" });
-      return;
-    }
-    if (!hasLiveCover && hasLiveMotion) {
-      wx.showToast({ title: "请先选实况封面图", icon: "none" });
-      return;
-    }
-
-    if (!hasText && !hasGallery && !hasVoice && !hasPlainVideo && !hasLive) {
-      wx.showToast({ title: "请添加文字 / 图 / 语音 / 视频 / 实况", icon: "none" });
+    if (!hasText && !hasGallery && !hasVoice && !hasPlainVideo) {
+      wx.showToast({ title: "请添加文字 / 图 / 语音 / 视频", icon: "none" });
       return;
     }
     if (this.data.recording) {
@@ -518,28 +445,20 @@ Page({
       let imageFileIds = [];
       let videoFileId = "";
       let videoThumbFileId = "";
-      let liveMotionFileId = "";
       let audioFileId = "";
 
       // Voice must pass validation/upload before the post can be created.
       // Only voice posts send the validated recorder duration.
 
-      if (hasLive) {
-        const live = await this.uploadLivePair();
-        imageFileIds = live.images;
-        liveMotionFileId = live.liveMotionFileId;
-        audioFileId = await this.uploadAudio();
-      } else {
-        const [imgs, vid, audio] = await Promise.all([
-          this.uploadImages(),
-          this.uploadVideoBundle(),
-          this.uploadAudio()
-        ]);
-        imageFileIds = imgs;
-        videoFileId = vid.videoFileId;
-        videoThumbFileId = vid.videoThumbFileId;
-        audioFileId = audio;
-      }
+      const [imgs, vid, audio] = await Promise.all([
+        this.uploadImages(),
+        this.uploadVideoBundle(),
+        this.uploadAudio()
+      ]);
+      imageFileIds = imgs;
+      videoFileId = vid.videoFileId;
+      videoThumbFileId = vid.videoThumbFileId;
+      audioFileId = audio;
 
       if (hasVoice && (this.data.audioTempPath !== voicePath || this.data.voiceState !== "ready" ||
           typeof audioFileId !== "string" || !/^cloud:\/\/[^/\s]+\/[^\s]+$/.test(audioFileId))) {
@@ -554,8 +473,7 @@ Page({
           audioFileId: audioFileId || "",
           ...(hasVoice ? { audioDuration } : {}),
           videoFileId: videoFileId || "",
-          videoThumbFileId: videoThumbFileId || "",
-          liveMotionFileId: liveMotionFileId || ""
+          videoThumbFileId: videoThumbFileId || ""
         }
       });
       if (!result?.ok) {
